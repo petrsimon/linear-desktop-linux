@@ -20,9 +20,16 @@ function badgeCount(value) {
 // call Linear makes into setBadge.
 function onChange(listener) {
   listeners.add(listener);
-  // Installed at whenReady, which can be after the first badge.
-  if (announced) listener(announcedCount, announcedValue);
-  return () => listeners.delete(listener);
+  const unsubscribe = () => listeners.delete(listener);
+  // Installed at whenReady, which can be after the first badge. If that
+  // replay throws, drop the listener so a broken tray does not stay attached.
+  try {
+    if (announced) listener(announcedCount, announcedValue);
+  } catch (error) {
+    unsubscribe();
+    throw error;
+  }
+  return unsubscribe;
 }
 
 // Electron sends the com.canonical.Unity.LauncherEntry signal for

@@ -258,6 +258,64 @@ test('hidesOnClose is false until the tray is installed', () => {
   win.shown = false;
   assert.equal(showExisting(given), true);
   assert.equal(win.shown, true);
+
+  warnings.length = 0;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  const badge = require('../src/app/badge.js');
+  const onChange = badge.onChange;
+  let unsubscribed = 0;
+  badge.onChange = (listener) => {
+    const undo = onChange(listener);
+    return () => {
+      unsubscribed++;
+      undo();
+    };
+  };
+  try {
+    let probes = 0;
+    install('/icon.png', electronFor(windows, image, class {
+      constructor() {
+        throw new Error('tray host rejected the icon');
+      }
+    }), {
+      hostProbe() {
+        probes++;
+        return true;
+      },
+    });
+    assert.equal(hidesOnClose(), false);
+    assert.equal(showExisting(), false);
+    assert.equal(probes, 0, 'a failed tray must not enable hide-on-close');
+    assert.match(warnings.at(-1), /tray host rejected the icon/);
+
+    warnings.length = 0;
+    let destroyed = 0;
+    install('/icon.png', electronFor(windows, image, class {
+      setImage() {
+        throw new Error('render failed');
+      }
+      setToolTip() {}
+      setTitle() {}
+      setContextMenu() {}
+      on() {}
+      destroy() {
+        destroyed++;
+      }
+    }), {
+      hostProbe() {
+        probes++;
+        return true;
+      },
+    });
+    assert.equal(destroyed, 1);
+    assert.equal(unsubscribed, 1);
+    assert.equal(hidesOnClose(), false);
+    assert.equal(probes, 0);
+    assert.match(warnings.at(-1), /render failed/);
+  } finally {
+    badge.onChange = onChange;
+    console.warn = warn;
+  }
 });
 
 function electronFor(windows, image, Tray) {

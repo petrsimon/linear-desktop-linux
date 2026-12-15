@@ -22,7 +22,7 @@
 // caches the resolved path inside app.asar, so they share this state.
 
 const { spawnSync } = require('node:child_process');
-const { onChange } = require('./badge.js');
+const badge = require('./badge.js');
 
 const WATCHER = 'org.kde.StatusNotifierWatcher';
 
@@ -242,83 +242,103 @@ function install(iconPath, electron, options = {}) {
   }
   const { app, BrowserWindow, Menu, Tray, nativeImage } = api();
 
-  const { plain, dotted } = loadIcons(nativeImage, iconPath);
-  const tray = new Tray(plain);
+  let tray;
+  let unsubscribe;
   let unread = 0;
   let marker = false;
   let lastFocused = null;
 
-  const remember = (win) => {
-    if (win && !win.isDestroyed()) lastFocused = win;
-  };
+  try {
+    const { plain, dotted } = loadIcons(nativeImage, iconPath);
+    tray = new Tray(plain);
 
-  // Auth popups are created with parent:. A tray click or a relaunch should
-  // land on a top-level window, not the popup that happens to be focused.
-  const topLevel = (win) => {
-    if (!win || win.isDestroyed()) return false;
-    return !(typeof win.getParentWindow === 'function' && win.getParentWindow());
-  };
+    const remember = (win) => {
+      if (win && !win.isDestroyed()) lastFocused = win;
+    };
 
-  const preferred = () => {
-    const wins = BrowserWindow.getAllWindows().filter(topLevel);
-    const focused = wins.find((w) => w.isFocused());
-    if (focused) return focused;
-    if (topLevel(lastFocused)) return lastFocused;
-    return wins.find((w) => w.isVisible()) ?? wins[0] ?? null;
-  };
+    // Auth popups are created with parent:. A tray click or a relaunch should
+    // land on a top-level window, not the popup that happens to be focused.
+    const topLevel = (win) => {
+      if (!win || win.isDestroyed()) return false;
+      return !(typeof win.getParentWindow === 'function' && win.getParentWindow());
+    };
 
-  const show = (win) => {
-    if (!win || win.isDestroyed()) return;
-    remember(win);
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  };
+    const preferred = () => {
+      const wins = BrowserWindow.getAllWindows().filter(topLevel);
+      const focused = wins.find((w) => w.isFocused());
+      if (focused) return focused;
+      if (topLevel(lastFocused)) return lastFocused;
+      return wins.find((w) => w.isVisible()) ?? wins[0] ?? null;
+    };
 
-  const render = () => {
-    tray.setImage(unread > 0 ? dotted : plain);
-    const text = tooltipText(unread);
-    tray.setToolTip(text);
-    tray.setTitle(text);
-    tray.setContextMenu(
-      Menu.buildFromTemplate(
-        electronMenu(menuTemplate(unread, { marker }), {
-          open: () => show(preferred()),
-          quit: () => app.quit(),
-        }),
-      ),
-    );
-  };
-
-  tray.on('click', () => {
-    const win = preferred();
-    if (!win) return;
-    if (clickAction({ visible: win.isVisible(), focused: win.isFocused() }) === 'hide') {
+    const show = (win) => {
+      if (!win || win.isDestroyed()) return;
       remember(win);
-      win.hide();
-    } else {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    };
+
+    const render = () => {
+      tray.setImage(unread > 0 ? dotted : plain);
+      const text = tooltipText(unread);
+      tray.setToolTip(text);
+      tray.setTitle(text);
+      tray.setContextMenu(
+        Menu.buildFromTemplate(
+          electronMenu(menuTemplate(unread, { marker }), {
+            open: () => show(preferred()),
+            quit: () => app.quit(),
+          }),
+        ),
+      );
+    };
+
+    tray.on('click', () => {
+      const win = preferred();
+      if (!win) return;
+      if (clickAction({ visible: win.isVisible(), focused: win.isFocused() }) === 'hide') {
+        remember(win);
+        win.hide();
+      } else {
+        show(win);
+      }
+    });
+
+    unsubscribe = badge.onChange((count, value) => {
+      unread = count;
+      marker = isMarkerBadge(value);
+      render();
+    });
+
+    app.on('browser-window-focus', (_event, win) => remember(win));
+
+    // Linear's second-instance patch passes getLastActiveWindow(). Show that
+    // window when it is still alive; otherwise the preference order above.
+    // False when nothing is left, so Linear opens one.
+    showExistingImpl = (given) => {
+      const win = given && !given.isDestroyed() ? given : preferred();
+      if (!win) return false;
       show(win);
-    }
-  });
-
-  onChange((count, value) => {
-    unread = count;
-    marker = isMarkerBadge(value);
+      return true;
+    };
     render();
-  });
-
-  app.on('browser-window-focus', (_event, win) => remember(win));
-
-  // Linear's second-instance patch passes getLastActiveWindow(). Show that
-  // window when it is still alive; otherwise the preference order above.
-  // False when nothing is left, so Linear opens one.
-  showExistingImpl = (given) => {
-    const win = given && !given.isDestroyed() ? given : preferred();
-    if (!win) return false;
-    show(win);
-    return true;
-  };
-  render();
+  } catch (error) {
+    // The icon stays absent and the last window quits. A half-built tray
+    // would otherwise accept clicks it cannot answer.
+    console.warn('linux tray:', error);
+    if (typeof unsubscribe === 'function') unsubscribe();
+    showExistingImpl = () => false;
+    closeHides = false;
+    if (tray && typeof tray.destroy === 'function') {
+      try {
+        tray.destroy();
+      } catch (destroyError) {
+        console.warn('linux tray:', destroyError);
+      }
+    }
+    return;
+  }
   const probe = options.hostProbe ?? statusNotifierHost;
   closeHides = hideOnCloseDecision(probe());
 }
