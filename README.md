@@ -160,13 +160,18 @@ baseline fails the build. It includes the Authenticode certificate serial.
 
 `scripts/update.sh` updates an AppImage installed from this checkout. It
 refuses a dirty tree unless `--allow-dirty` is set, fetches `upstream` and
-prints how many commits `upstream/main` is ahead, installs dependencies from
-the lockfile, rebuilds `node-pty` when the vendored copy's version differs,
-then builds with `--appimage --scan --electron-patch latest`. It never merges
-`upstream`: the checked-out commit stays the pin you reviewed. On success it
-keeps `Linear.AppImage` as `Linear.AppImage.prev` and installs the new one
-into `LINEAR_APPIMAGE_DIR` (default `~/Applications`). Further arguments are
-passed through to the build. The last line it prints is the report path.
+prints how many commits `upstream/main` is ahead (a failed fetch is a warning,
+and the build continues), installs dependencies from the lockfile, rebuilds
+`node-pty` when the vendored copy's version differs, then builds with
+`--appimage --scan --electron-patch latest`. It never merges `upstream`: the
+checked-out commit stays the pin you reviewed. `--skip-check` and
+`--accept-review` are refused unless `--allow-unchecked` is also set, and the
+report is rejected if any check failed, was skipped, or needs review (review
+is allowed with `--accept-review`). On success it keeps `Linear.AppImage` as
+`Linear.AppImage.prev` and installs the new one into `LINEAR_APPIMAGE_DIR`
+(default `~/Applications`). If `--integrate` fails, the previous AppImage is
+put back. Further arguments are passed through to the build. The last line it
+prints is the report path.
 
 `scripts/review-upstream.sh` fetches `upstream` and prints the commits and
 the diff stat you have not taken. The full diff is written to

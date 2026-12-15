@@ -3,9 +3,10 @@
 # The checked-out commit stays the reviewed pin: upstream is fetched only to
 # report how far main has moved, and is never merged or pulled.
 #
-#   scripts/update.sh [--allow-dirty] [options passed to scripts/build.mjs]
+#   scripts/update.sh [--allow-dirty] [--allow-unchecked] [options passed to scripts/build.mjs]
 #
-#   --allow-dirty    build even if the working tree has uncommitted changes
+#   --allow-dirty       build even if the working tree has uncommitted changes
+#   --allow-unchecked   allow --skip-check and --accept-review through to the build
 #
 # Environment:
 #   LINEAR_APPIMAGE_DIR    where Linear.AppImage is installed (default: ~/Applications)
@@ -33,14 +34,30 @@ run_appimage() {
   fi
 }
 
-# --allow-dirty may appear anywhere. Everything else is passed to the build.
+# Flags may appear anywhere. --allow-dirty and --allow-unchecked stay here;
+# everything else is passed to the build.
 allow_dirty=0
+allow_unchecked=0
+accept_review=0
+needs_unchecked=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage; exit 0 ;;
+    --allow-dirty) allow_dirty=1 ;;
+    --allow-unchecked) allow_unchecked=1 ;;
+    --accept-review|--accept-review=*) accept_review=1; needs_unchecked=1 ;;
+    --skip-check|--skip-check=*) needs_unchecked=1 ;;
+  esac
+done
+if [ "$needs_unchecked" -eq 1 ] && [ "$allow_unchecked" -eq 0 ]; then
+  die "--skip-check and --accept-review need --allow-unchecked"
+fi
+
 count=$#
 seen=0
 while [ "$seen" -lt "$count" ]; do
   case "$1" in
-    --allow-dirty) allow_dirty=1; shift; count=$((count - 1)) ;;
-    -h|--help) usage; exit 0 ;;
+    --allow-dirty|--allow-unchecked) shift; count=$((count - 1)) ;;
     *)
       arg=$1
       shift
@@ -56,9 +73,12 @@ if [ "$allow_dirty" -eq 0 ]; then
 fi
 
 say "fetching upstream"
-git fetch upstream
-ahead=$(git rev-list --count HEAD..upstream/main) || die "could not compare with upstream/main"
-say "upstream/main is $ahead commit(s) ahead of HEAD (not merged; this checkout stays the reviewed pin)"
+if git fetch upstream; then
+  ahead=$(git rev-list --count HEAD..upstream/main) || die "could not compare with upstream/main"
+  say "upstream/main is $ahead commit(s) ahead of HEAD (not merged; this checkout stays the reviewed pin)"
+else
+  say "warning: could not fetch upstream; continuing with this checkout"
+fi
 
 if have pnpm; then
   pnpm install --frozen-lockfile
@@ -84,16 +104,44 @@ say "building with the security gate"
 # The build's log is on stderr. stdout is the JSON result.
 result=$(node scripts/build.mjs --appimage --scan --electron-patch latest "$@") || die "the build failed (see above)"
 
+review_flag=exact
+if [ "$accept_review" -eq 1 ]; then
+  review_flag=accept
+fi
+# Paths with a newline would split the two lines below, so Node rejects them.
+# The same process checks the report: every check present, none failed or skipped.
 parsed=$(printf '%s\n' "$result" | node -e '
+const fs = require("fs");
+const required = ["authenticode", "clamav", "electron-eol", "vulns", "inventory"];
 let s = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
-  const info = JSON.parse(s);
-  if (typeof info.appImage !== "string" || typeof info.report !== "string") process.exit(1);
-  process.stdout.write(info.appImage + "\n" + info.report + "\n");
+  let info;
+  try { info = JSON.parse(s); }
+  catch (error) { console.error("build result is not JSON"); process.exit(1); }
+  const appImage = info.appImage;
+  const reportPath = info.report;
+  if (typeof appImage !== "string" || typeof reportPath !== "string") process.exit(1);
+  if (/[\n\r]/.test(appImage) || /[\n\r]/.test(reportPath)) {
+    console.error("AppImage or report path contains a newline");
+    process.exit(1);
+  }
+  let report;
+  try { report = JSON.parse(fs.readFileSync(reportPath, "utf8")); }
+  catch (error) { console.error("could not read the scan report: " + error.message); process.exit(1); }
+  const status = new Map();
+  for (const check of report.checks || []) status.set(check.id, check.status);
+  const allowReview = process.argv[1] === "accept";
+  for (const id of required) {
+    const value = status.get(id);
+    if (!value) { console.error("scan report is missing " + id); process.exit(1); }
+    if (value === "fail" || value === "skipped") { console.error(id + " is " + value); process.exit(1); }
+    if (value === "review" && !allowReview) { console.error(id + " needs review"); process.exit(1); }
+  }
+  process.stdout.write(appImage + "\n" + reportPath + "\n");
 });
-') || die "the build did not report an AppImage and a scan report"
+' "$review_flag") || die "the build did not produce a usable scan report"
 appimage_path=$(printf '%s\n' "$parsed" | sed -n '1p')
 report_path=$(printf '%s\n' "$parsed" | sed -n '2p')
 if [ -z "$appimage_path" ] || [ ! -f "$appimage_path" ]; then
@@ -115,7 +163,13 @@ if ! cp "$appimage_path" "$dir/Linear.AppImage.new"; then
 fi
 chmod +x "$dir/Linear.AppImage.new"
 mv "$dir/Linear.AppImage.new" "$dir/Linear.AppImage"
-run_appimage "$dir/Linear.AppImage" --integrate
+if ! run_appimage "$dir/Linear.AppImage" --integrate; then
+  rm -f "$dir/Linear.AppImage"
+  if [ -f "$dir/Linear.AppImage.prev" ]; then
+    mv "$dir/Linear.AppImage.prev" "$dir/Linear.AppImage"
+  fi
+  die "could not integrate the new AppImage; the previous one was restored"
+fi
 say "Linear is at $dir/Linear.AppImage"
 say "report: $report_path"
 printf '%s\n' "$report_path"
