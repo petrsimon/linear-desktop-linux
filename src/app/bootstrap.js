@@ -31,6 +31,11 @@ require('./notification-log.js').install();
 
 // Wayland takes the icon from the desktop entry; X11 needs it on the window.
 app.on('browser-window-created', (_event, win) => win.setIcon(ICON_PATH));
-app.whenReady().then(() => startUpdateCheck(ICON_PATH));
+app.whenReady().then(() => {
+  startUpdateCheck(ICON_PATH);
+  // The tray is the unread indicator this shell can draw. Linux only;
+  // --no-tray opts out.
+  if (process.platform === 'linux') require('./tray.js').install(ICON_PATH);
+});
 
 require('../out/main/index.js');

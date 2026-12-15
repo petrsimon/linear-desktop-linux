@@ -202,15 +202,17 @@ What the patches change on Linux (macOS and Windows code is untouched):
   terminal is used first, then `$TERMINAL`, `xdg-terminal-exec`, and known
   emulators.
 - **Unread badge**: the Unity LauncherEntry API, which KDE Plasma, Dash-to-Dock
-  and Ubuntu Dock show (`src/app/badge.js`).
+  and Ubuntu Dock show, and a dot on the tray icon where that signal isn't
+  drawn (`src/app/badge.js`, `src/app/tray.js`).
 - **Window lifecycle**: closing the last window quits, and the window is
   restored next launch, as on Windows.
 - **Updater**: off, replaced by the update notification
   (`src/app/update-check.js`).
 
 `src/app/bootstrap.js` also turns on Wayland window decorations and the
-GlobalShortcuts portal, sets the window icon, and adds **File → Open Linear
-Links in This App** to Linear's menu (`src/app/menu.js`, `src/app/links.js`).
+GlobalShortcuts portal, sets the window icon, adds the tray icon
+(`src/app/tray.js`), and adds **File → Open Linear Links in This App** to
+Linear's menu (`src/app/menu.js`, `src/app/links.js`).
 
 Linear's local terminal needs `node-pty`, which Linear's Windows build doesn't
 include. The release ships it compiled for Linux x64 and arm64
