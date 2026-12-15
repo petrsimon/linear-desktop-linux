@@ -27,16 +27,26 @@ test('native binaries are ELF, PE, Mach-O, or a native extension', () => {
   assert.equal(isNativeBinary('notes.md', Buffer.from([0x50, 0x4b, 0x03, 0x04])), false);
 });
 
-test('hosts are unique, lowercase and sorted', () => {
+test('hosts are parsed as URLs and include ws, queries and fragments', () => {
   const text = [
-    'fetch("https://api.linear.app/graphql")',
+    'fetch("https://api.linear.app/graphql?x=1")',
     'fetch("https://API.linear.app/other")',
     'open("http://user:secret@cdn.example:443/a")',
-    String.raw`const u = "https:\/\/static.linear.app\/x"`,
+    'location("https://linear.app#top")',
+    'new WebSocket("wss://sync.linear.app/socket")',
+    'open("ws://legacy.example/x")',
+    String.raw`const u = "https:\/\/static.linear.app\/file"`,
     'see https://not a url',
-    'wss://ignored.example/socket',
+    'ftp://files.example/a',
   ].join('\n');
-  assert.deepEqual(hostsInSource(text), ['api.linear.app', 'cdn.example', 'static.linear.app']);
+  assert.deepEqual(hostsInSource(text), [
+    'api.linear.app',
+    'cdn.example',
+    'legacy.example',
+    'linear.app',
+    'static.linear.app',
+    'sync.linear.app',
+  ]);
 });
 
 function sample(current, previous) {
@@ -103,6 +113,9 @@ test('inventory lists files, natives, dependencies and hosts from the tree', asy
     );
     writeFileSync(join(dir, 'out', 'main', 'index.js'), 'fetch("https://api.linear.app/x")\n');
     writeFileSync(join(dir, 'out', 'preload', 'index.js'), 'fetch("https://static.linear.app/y")\n');
+    writeFileSync(join(dir, 'out', 'preload', 'bridge.mjs'), 'new WebSocket("wss://sync.linear.app/socket")\n');
+    writeFileSync(join(dir, 'out', 'main', 'worker.cjs'), 'fetch("https://cdn.example/z#top")\n');
+    writeFileSync(join(dir, 'out', 'main', 'notes.txt'), 'fetch("https://ignored-txt.example/")\n');
     writeFileSync(join(dir, 'payload'), elf);
     writeFileSync(join(dir, 'pty.node'), 'not elf');
     writeFileSync(join(dir, 'readme.txt'), 'hello');
@@ -115,7 +128,7 @@ test('inventory lists files, natives, dependencies and hosts from the tree', asy
     assert.deepEqual(inventory.nativeBinaries, ['payload', 'pty.node']);
     assert.deepEqual(inventory.dependencies, { zed: '2' });
     assert.deepEqual(inventory.optionalDependencies, { aye: '1' });
-    assert.deepEqual(inventory.hosts, ['api.linear.app', 'static.linear.app']);
+    assert.deepEqual(inventory.hosts, ['api.linear.app', 'cdn.example', 'static.linear.app', 'sync.linear.app']);
     assert.equal(inventory.files.some((file) => file.path === 'link.txt'), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });

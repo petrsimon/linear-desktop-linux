@@ -20,16 +20,25 @@ export function isNativeBinary(filePath, header = Buffer.alloc(0)) {
   return MACHO.has(header.readUInt32BE(0));
 }
 
+const URL_SCHEMES = new Set(['http:', 'https:', 'ws:', 'wss:']);
+const SCRIPT = /\.(?:js|mjs|cjs)$/;
+
+// JSON source writes `https:\/\/host`. Turn those into URLs, then keep only
+// hosts `new URL()` accepts. A query or fragment stays with the URL, so it
+// does not cut the host off.
 export function hostsInSource(text) {
   const hosts = new Set();
-  const pattern = /https?:(?:\/\/|\\\/\\\/)([^/\s"'`<>\\)\]]+)/gi;
-  for (const match of text.matchAll(pattern)) {
-    let host = match[1];
-    const at = host.lastIndexOf('@');
-    if (at !== -1) host = host.slice(at + 1);
-    host = host.replace(/:\d+$/, '').replace(/[.,;]+$/, '').toLowerCase();
-    // A token with no dot is a match cut short (`https://not a url`), not a host.
-    if (!/^[a-z0-9.-]+$/.test(host) || !host.includes('.') || host.includes('..')) continue;
+  const normalized = text.replace(/\\\//g, '/');
+  for (const match of normalized.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`<>]+/gi)) {
+    let url;
+    try {
+      url = new URL(match[0].replace(/[),.;]+$/, ''));
+    } catch {
+      continue;
+    }
+    if (!URL_SCHEMES.has(url.protocol)) continue;
+    const host = url.hostname.replace(/\.$/, '').toLowerCase();
+    if (!host.includes('.') || host.includes('..')) continue;
     hosts.add(host);
   }
   return [...hosts].sort();
@@ -90,7 +99,7 @@ async function walkJs(dir, out = []) {
     const abs = join(dir, entry.name);
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) await walkJs(abs, out);
-    else if (entry.isFile() && entry.name.endsWith('.js')) out.push(abs);
+    else if (entry.isFile() && SCRIPT.test(entry.name)) out.push(abs);
   }
   return out;
 }
