@@ -8,10 +8,10 @@ import { BuildError, log } from '../util.mjs';
 import { checkAuthenticode } from './authenticode.mjs';
 import { checkClamav, defaultClamavDb } from './clamav.mjs';
 import { checkElectronEol } from './electron-eol.mjs';
-import { baselineDocument, baselinePath, collectInventory, decideInventory, diffInventory } from './inventory.mjs';
+import { baselineDocument, baselinePath, collectInventory, decideInventory, defaultStateDir, diffInventory } from './inventory.mjs';
 import { checkVulns } from './vulns.mjs';
 
-export { defaultClamavDb, baselinePath };
+export { defaultClamavDb, baselinePath, defaultStateDir };
 
 export const CHECK_IDS = ['authenticode', 'clamav', 'electron-eol', 'vulns', 'inventory'];
 
@@ -82,6 +82,7 @@ function logResult(result) {
 
 export function createGate({
   cache,
+  stateDir,
   arch,
   skip = new Set(),
   acceptReview = false,
@@ -101,11 +102,12 @@ export function createGate({
   let previousLoaded = false;
   let pendingBaseline = null;
   let clamavReady = false;
+  const baselineFile = baselinePath(stateDir, arch);
 
   async function previousBaseline() {
     if (previousLoaded) return previous;
     previousLoaded = true;
-    const path = baselinePath(cache, arch);
+    const path = baselineFile;
     try {
       previous = JSON.parse(await readFile(path, 'utf8'));
     } catch (error) {
@@ -170,7 +172,7 @@ export function createGate({
       const diff = diffInventory(current, prev);
       const serial = results.find((item) => item.id === 'authenticode')?.details?.serial ?? prev?.authenticodeSerial ?? null;
       pendingBaseline = baselineDocument({ arch, linearVersion, authenticodeSerial: serial, inventory: current });
-      return store(decideInventory(diff, { acceptReview }));
+      return store(decideInventory(diff, { acceptReview, baselineFile }));
     },
     async vulns({ electronVersion, nodePtyVersion } = {}) {
       if (skip.has('vulns')) return store(skipped('vulns'));
@@ -188,7 +190,7 @@ export function createGate({
         log('inventory baseline was not recorded because a check was skipped');
         return null;
       }
-      const path = baselinePath(cache, arch);
+      const path = baselineFile;
       await writeAtomic(path, `${JSON.stringify(pendingBaseline, null, 2)}\n`);
       return path;
     },

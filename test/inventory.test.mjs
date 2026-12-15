@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import {
   collectInventory,
   decideInventory,
+  defaultStateDir,
   diffInventory,
   hostsInSource,
   isNativeBinary,
@@ -133,4 +134,13 @@ test('inventory lists files, natives, dependencies and hosts from the tree', asy
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a missing baseline names where it will be recorded', () => {
+  const diff = diffInventory({ nativeBinaries: [], dependencies: {}, optionalDependencies: {}, hosts: [] }, null);
+  const result = decideInventory(diff, { baselineFile: '/state/baselines/linear-x64.json' });
+  assert.equal(result.status, 'warn');
+  assert.match(result.summary, /\/state\/baselines\/linear-x64\.json/);
+  assert.equal(defaultStateDir({ XDG_STATE_HOME: '/xdg' }, '/home/me'), '/xdg/linear-desktop-linux');
+  assert.equal(defaultStateDir({}, '/home/me'), '/home/me/.local/state/linear-desktop-linux');
 });

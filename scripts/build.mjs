@@ -27,7 +27,7 @@ import { applyPatches, HIDE_LOCAL_TERMINAL_PATCH } from './lib/patches.mjs';
 import { detectElectronVersion, fetchElectron, fetchInstaller, stageInstaller } from './lib/sources.mjs';
 import { buildAppImage, checkAppImagePrerequisites } from './lib/appimage.mjs';
 import { extract } from './lib/seven-zip.mjs';
-import { CHECK_IDS, createGate, defaultClamavDb, formatScanLine } from './lib/gate/index.mjs';
+import { CHECK_IDS, createGate, defaultClamavDb, defaultStateDir, formatScanLine } from './lib/gate/index.mjs';
 import { BuildError, hashFile, log, run } from './lib/util.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -51,6 +51,8 @@ const USAGE = `Usage: node scripts/build.mjs [options]
                         release of that major (default: exact)
   --ca-bundle <file>    CA bundle for Authenticode verification
   --clamav-db <dir>     ClamAV database (default: $XDG_CACHE_HOME/linear-desktop-linux/clamav)
+  --state-dir <dir>     Gate state, including the inventory baseline
+                        (default: $XDG_STATE_HOME/linear-desktop-linux)
   -h, --help            Show this help`;
 
 function parseCli(argv) {
@@ -70,6 +72,7 @@ function parseCli(argv) {
       'electron-patch': { type: 'string', default: 'exact' },
       'ca-bundle': { type: 'string' },
       'clamav-db': { type: 'string', default: defaultClamavDb() },
+      'state-dir': { type: 'string', default: defaultStateDir() },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -100,6 +103,7 @@ function parseCli(argv) {
     electronPatch: values['electron-patch'],
     caBundle: values['ca-bundle'] ? resolve(values['ca-bundle']) : undefined,
     clamavDb: resolve(values['clamav-db']),
+    stateDir: resolve(values['state-dir']),
     help: values.help,
   };
 }
@@ -220,6 +224,7 @@ async function build(opts) {
   const gate = opts.scan
     ? createGate({
         cache: opts.cache,
+        stateDir: opts.stateDir,
         arch: opts.arch,
         skip,
         acceptReview: opts.acceptReview,

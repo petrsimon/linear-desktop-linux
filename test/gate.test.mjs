@@ -78,7 +78,7 @@ test('a clean gate keeps the signer serial and writes the baseline only after co
   const { calls, capture } = fakeTools();
   try {
     const gate = createGate({
-      cache: dir,
+      cache: dir, stateDir: dir,
       arch: 'x64',
       caBundle: join(dir, 'ca.crt'),
       clamavDb: join(dir, 'clam'),
@@ -137,19 +137,19 @@ test('a new host fails the gate and leaves the previous baseline in place', asyn
   const tree = join(dir, 'tree');
   writeTree(tree);
   try {
-    const first = createGate({ cache: dir, arch: 'x64', root: dir });
+    const first = createGate({ cache: dir, stateDir: dir, arch: 'x64', root: dir });
     await first.inventory(tree, { linearVersion: '1.0.0' });
     await first.commitBaseline();
 
     writeTree(tree, 'https://evil.example/x');
-    const second = createGate({ cache: dir, arch: 'x64', root: dir, skip: new Set(['authenticode', 'clamav', 'electron-eol', 'vulns']) });
+    const second = createGate({ cache: dir, stateDir: dir, arch: 'x64', root: dir, skip: new Set(['authenticode', 'clamav', 'electron-eol', 'vulns']) });
     await assert.rejects(() => second.inventory(tree, { linearVersion: '1.0.1' }), /new host evil.example/);
     const doc = JSON.parse(readFileSync(baselinePath(dir, 'x64'), 'utf8'));
     assert.deepEqual(doc.hosts, ['api.linear.app', 'linear.app']);
     assert.equal(doc.linearVersion, '1.0.0');
 
     const accepted = createGate({
-      cache: dir,
+      cache: dir, stateDir: dir,
       arch: 'x64',
       root: dir,
       acceptReview: true,
@@ -173,7 +173,7 @@ test('a skipped check is not recorded as the baseline', async () => {
   const tree = join(dir, 'tree');
   writeTree(tree);
   try {
-    const gate = createGate({ cache: dir, arch: 'x64', root: dir, skip: new Set(['vulns']) });
+    const gate = createGate({ cache: dir, stateDir: dir, arch: 'x64', root: dir, skip: new Set(['vulns']) });
     await gate.inventory(tree, { linearVersion: '1.0.0' });
     await gate.vulns({});
     assert.equal(gate.summary().vulns, 'skipped');
@@ -192,7 +192,7 @@ test('a malformed baseline is not treated as a first run', async () => {
     mkdirSync(join(dir, 'baselines'), { recursive: true });
     writeFileSync(baselinePath(dir, 'x64'), body);
     try {
-      const gate = createGate({ cache: dir, arch: 'x64', root: dir });
+      const gate = createGate({ cache: dir, stateDir: dir, arch: 'x64', root: dir });
       await assert.rejects(() => gate.inventory(tree, { linearVersion: '1.0.0' }), /not a baseline this build can trust/);
       assert.equal(existsSync(baselinePath(dir, 'x64')), true);
     } finally {
@@ -216,7 +216,7 @@ test('a stored certificate serial that no longer matches warns', async () => {
   const { capture } = fakeTools();
   try {
     const gate = createGate({
-      cache: dir,
+      cache: dir, stateDir: dir,
       arch: 'x64',
       root: dir,
       caBundle: join(dir, 'ca.crt'),
@@ -239,7 +239,7 @@ test('an infection on the second scan fails and keeps both scan records', async 
       : { code: 1, stdout: '/stage/evil.exe: Eicar-Test-Signature FOUND\nScanned files: 2\nInfected files: 1\n', stderr: '' }),
   });
   try {
-    const gate = createGate({ cache: dir, arch: 'x64', root: dir, clamavDb: join(dir, 'clam'), capture, skip: new Set(['authenticode']) });
+    const gate = createGate({ cache: dir, stateDir: dir, arch: 'x64', root: dir, clamavDb: join(dir, 'clam'), capture, skip: new Set(['authenticode']) });
     await gate.clamav(['/installer']);
     await assert.rejects(() => gate.clamav(['/stage']), /evil.exe/);
     const result = gate.results.find((item) => item.id === 'clamav');
@@ -252,7 +252,7 @@ test('an infection on the second scan fails and keeps both scan records', async 
 
 test('build --help lists the gate flags and rejects a bad combination', async () => {
   const { stdout } = await exec(process.execPath, ['scripts/build.mjs', '--help'], { cwd: root });
-  for (const flag of ['--scan', '--skip-check', '--accept-review', '--electron-patch', '--ca-bundle', '--clamav-db']) {
+  for (const flag of ['--scan', '--skip-check', '--accept-review', '--electron-patch', '--ca-bundle', '--clamav-db', '--state-dir']) {
     assert.ok(stdout.includes(flag), flag);
   }
   await rejectsCli(['--electron-patch', 'latest'], /requires --scan/);

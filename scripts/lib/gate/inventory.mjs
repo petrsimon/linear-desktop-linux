@@ -4,6 +4,7 @@
 // update that drops a host is not the interesting case.
 
 import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { BuildError, hashFile } from '../util.mjs';
 
@@ -184,12 +185,12 @@ export function formatInventoryDiff(diff) {
   return lines.join('\n');
 }
 
-export function decideInventory(diff, { acceptReview = false } = {}) {
+export function decideInventory(diff, { acceptReview = false, baselineFile } = {}) {
   if (!diff.hasBaseline) {
     return {
       id: 'inventory',
       status: 'warn',
-      summary: 'no baseline yet; this build is recorded if it succeeds',
+      summary: `no baseline yet${baselineFile ? ` (${baselineFile})` : ''}; this build is recorded if it succeeds`,
       details: diff,
     };
   }
@@ -206,8 +207,14 @@ export function decideInventory(diff, { acceptReview = false } = {}) {
   };
 }
 
-export function baselinePath(cache, arch) {
-  return join(cache, 'baselines', `linear-${arch}.json`);
+export function defaultStateDir(env = process.env, home = homedir()) {
+  const base = env.XDG_STATE_HOME || join(home, '.local', 'state');
+  return join(base, 'linear-desktop-linux');
+}
+
+// Kept out of the download cache: wiping .cache must not look like a first run.
+export function baselinePath(stateDir, arch) {
+  return join(stateDir, 'baselines', `linear-${arch}.json`);
 }
 
 export function baselineDocument({ arch, linearVersion, authenticodeSerial, inventory }) {
