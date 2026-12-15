@@ -11,8 +11,8 @@ const finding = {
 };
 
 const lockfile = '/repo/pnpm-lock.yaml';
-const pnpm = (vulns = null) => JSON.stringify({
-  Results: [{ Target: 'pnpm-lock.yaml', Type: 'pnpm', Vulnerabilities: vulns }],
+const pnpm = (vulns = null, packages = [{ Name: 'left-pad', Version: '1.0.0' }]) => JSON.stringify({
+  Results: [{ Target: 'pnpm-lock.yaml', Type: 'pnpm', Vulnerabilities: vulns, Packages: packages }],
 });
 
 test('trivy fails on a vulnerability and on a report that did not scan the lockfile', () => {
@@ -30,6 +30,12 @@ test('trivy fails on a vulnerability and on a report that did not scan the lockf
     lockfile,
   }).status, 'fail');
   assert.equal(decideTrivy({ stdout: pnpm(), code: 0, lockfile }).status, 'pass');
+  assert.match(decideTrivy({ stdout: pnpm(null, []), code: 0, lockfile }).summary, /did not list packages/);
+  assert.match(decideTrivy({
+    stdout: '{"Results":[{"Target":"pnpm-lock.yaml","Type":"pnpm","Vulnerabilities":null}]}',
+    code: 0,
+    lockfile,
+  }).summary, /did not list packages/);
 });
 
 test('unusable trivy output fails closed', () => {
@@ -60,9 +66,15 @@ test('OSV fails a fixed or high advisory and warns on the rest', () => {
   const low = classifyOsvVuln({ id: 'GHSA-low', database_specific: { severity: 'LOW' } });
   assert.equal(low.action, 'warn');
 
+  const unknown = classifyOsvVuln({ id: 'GHSA-unknown' });
+  assert.equal(unknown.action, 'fail');
+  assert.equal(unknown.severity, '');
+
   assert.deepEqual(parseOsv({}), []);
   assert.throws(() => parseOsv(null));
   assert.throws(() => parseOsv({ vulns: {} }));
+  assert.throws(() => parseOsv({ vulns: [null] }));
+  assert.throws(() => parseOsv({ vulns: ['nope'] }));
 
   const warned = decideOsv([{ name: 'electron', version: '35.7.5', vulns: [low] }]);
   assert.equal(warned.status, 'warn');
@@ -105,7 +117,7 @@ test('the scan is one lockfile target plus one OSV query per shipped package', a
   });
   assert.equal(clean.status, 'pass');
   assert.deepEqual(args, [
-    'fs', '--quiet', '--scanners', 'vuln', '--severity', 'HIGH,CRITICAL', '--format', 'json', lockfile,
+    'fs', '--quiet', '--scanners', 'vuln', '--severity', 'HIGH,CRITICAL', '--format', 'json', '--list-all-pkgs', lockfile,
   ]);
   assert.deepEqual(queries.map((query) => query.body.package.name), ['electron', 'node-pty']);
   assert.equal(queries[0].body.version, '35.7.5');
@@ -134,4 +146,22 @@ test('the scan is one lockfile target plus one OSV query per shipped package', a
   });
   assert.equal(advisory.status, 'warn');
   assert.match(advisory.summary, /GHSA-low/);
+
+  const unnamed = await checkVulns({
+    lockfile,
+    packages: [{ name: 'electron', version: '35.7.5' }],
+    capture: async () => ({ code: 0, stdout: pnpm(), stderr: '' }),
+    postJson: async () => ({ vulns: [{ id: 'GHSA-unknown' }] }),
+  });
+  assert.equal(unnamed.status, 'fail');
+  assert.match(unnamed.summary, /GHSA-unknown/);
+
+  const malformed = await checkVulns({
+    lockfile,
+    packages: [{ name: 'electron', version: '35.7.5' }],
+    capture: async () => ({ code: 0, stdout: pnpm(), stderr: '' }),
+    postJson: async () => ({ vulns: [null] }),
+  });
+  assert.equal(malformed.status, 'fail');
+  assert.match(malformed.summary, /could not query OSV/);
 });

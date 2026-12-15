@@ -72,6 +72,14 @@ export function decideTrivy({ stdout, code, stderr = '', lockfile }) {
     };
   }
   const vulnerabilities = parseTrivy({ Results: [scanned] });
+  if (!Array.isArray(scanned.Packages) || scanned.Packages.length < 1) {
+    const listed = vulnerabilities.map(formatVuln).join('\n');
+    return {
+      status: 'fail',
+      summary: [`trivy did not list packages for ${lockfile}`, listed].filter(Boolean).join('\n'),
+      details: { vulnerabilities, lockfileScanned: true },
+    };
+  }
   if (vulnerabilities.length) {
     return {
       status: 'fail',
@@ -127,14 +135,20 @@ export function fixedVersionOf(vuln) {
 }
 
 export function classifyOsvVuln(vuln) {
+  if (!vuln || typeof vuln !== 'object' || Array.isArray(vuln)) {
+    throw new BuildError('OSV returned an unexpected document');
+  }
   const fixed = fixedVersionOf(vuln);
   const severity = severityOf(vuln);
   const high = severity === 'HIGH' || severity === 'CRITICAL';
+  // No readable severity and no fixed version is not a warning: the advisory
+  // matches the shipped version and we cannot tell how bad it is.
+  const action = fixed || high || !severity ? 'fail' : 'warn';
   return {
     id: String(vuln.id ?? 'unknown'),
     severity,
     fixed,
-    action: fixed || high ? 'fail' : 'warn',
+    action,
   };
 }
 
@@ -217,6 +231,7 @@ export async function checkVulns({ lockfile, packages = [], capture = captureCom
       'HIGH,CRITICAL',
       '--format',
       'json',
+      '--list-all-pkgs',
       lockfile,
     ]);
     trivy = decideTrivy({ stdout: result.stdout, code: result.code, stderr: result.stderr, lockfile });

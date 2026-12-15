@@ -59,7 +59,11 @@ function fakeTools({ clamscan } = {}) {
       return clamscan ? clamscan(scans) : { code: 0, stdout: 'Scanned files: 3\nInfected files: 0\n', stderr: '' };
     }
     if (cmd === 'trivy') {
-      return { code: 0, stdout: '{"Results":[{"Target":"pnpm-lock.yaml","Type":"pnpm","Vulnerabilities":null}]}', stderr: '' };
+      return {
+        code: 0,
+        stdout: '{"Results":[{"Target":"pnpm-lock.yaml","Type":"pnpm","Packages":[{"Name":"left-pad"}],"Vulnerabilities":null}]}',
+        stderr: '',
+      };
     }
     throw new Error(cmd);
   };
