@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 const APPRUN = resolve('packaging/appimage/AppRun');
 // The commands AppRun needs. PATH is limited to these so no test can open a
 // real dialog (zenity, kdialog, notify-send) on the desktop.
-const TOOLS = ['sh', 'cat', 'dirname', 'readlink', 'sed', 'mkdir', 'cp', 'find', 'rm', 'tr', 'grep'];
+const TOOLS = ['sh', 'cat', 'dirname', 'readlink', 'sed', 'mkdir', 'cp', 'find', 'rm', 'tr', 'grep', 'sleep', 'ls'];
 
 let dir;
 let appDir;
@@ -54,6 +54,23 @@ test('starts Linear with the arguments when the sandbox can work', () => {
   const r = appRun(['linear://issue/ABC-1']);
   assert.equal(r.status, 0);
   assert.equal(r.stdout.trim(), 'launched linear://issue/ABC-1');
+});
+
+test('returns the app status and waits for a helper still running from the mount', () => {
+  const linear = join(appDir, 'usr/lib/linear/linear');
+  writeFileSync(linear, '#!/bin/sh\nexit 4\n', { mode: 0o755 });
+  assert.equal(appRun().status, 4);
+
+  const linger = join(appDir, 'usr/lib/linear/linger');
+  cpSync(execFileSync('sh', ['-c', 'command -v sleep']).toString().trim(), linger);
+  writeFileSync(linear, `#!/bin/sh\n"${linger}" 0.4 &\necho launched\nexit 3\n`, { mode: 0o755 });
+  const started = Date.now();
+  const r = appRun();
+  const elapsed = Date.now() - started;
+  assert.equal(r.status, 3, r.stderr);
+  assert.equal(r.stdout.trim(), 'launched');
+  assert.ok(elapsed >= 300, `left while the helper was still running (${elapsed}ms)`);
+  assert.ok(elapsed < 8000, `waited out the whole cap (${elapsed}ms)`);
 });
 
 test('AppArmor-restricted user namespaces: explains the one-time fix instead of starting', () => {

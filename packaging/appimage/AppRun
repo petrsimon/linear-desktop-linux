@@ -131,6 +131,15 @@ refresh_desktop_caches() {
     gtk-update-icon-cache -q -t -f "$data_dir/icons/hicolor" 2>/dev/null || true
 }
 
+# True while some process was started from this mount. /proc/pid/exe points at
+# that path, including chrome_crashpad_handler.
+mount_busy() {
+  # One ls: a readlink per pid forks hundreds of times and quitting takes seconds.
+  # shellcheck disable=SC2010
+  ls -ld /proc/[0-9]*/exe 2>/dev/null | grep -F "-> $here/" >/dev/null && return 0
+  return 1
+}
+
 case "${1:-}" in
   --integrate) integrate; exit 0 ;;
   --unintegrate) unintegrate; exit 0 ;;
@@ -144,4 +153,37 @@ if sandbox_blocked; then
   explain_blocked
   exit 1
 fi
-exec "$app" "$@"
+
+# chrome_crashpad_handler is still mapped from this mount for a moment after
+# Linear exits. The runtime unmounts when AppRun exits, and that SIGBUSes the
+# handler. Run Linear as a child, then wait until nothing executed from here
+# is left.
+child=0
+trap '[ "$child" -eq 0 ] || kill -s TERM "$child" 2>/dev/null || true' TERM
+trap '[ "$child" -eq 0 ] || kill -s INT "$child" 2>/dev/null || true' INT
+trap '[ "$child" -eq 0 ] || kill -s HUP "$child" 2>/dev/null || true' HUP
+
+"$app" "$@" &
+child=$!
+status=0
+while :; do
+  if wait "$child"; then
+    status=0
+    break
+  else
+    status=$?
+  fi
+  # A signal interrupts wait before the child has exited.
+  kill -0 "$child" 2>/dev/null || break
+done
+
+# About 100ms, up to about 10s. sleep's fraction is what Linux sleep(1) accepts.
+ticks=0
+while [ "$ticks" -lt 100 ]; do
+  if ! mount_busy; then
+    break
+  fi
+  sleep 0.1
+  ticks=$((ticks + 1))
+done
+exit "$status"

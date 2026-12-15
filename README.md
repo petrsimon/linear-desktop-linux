@@ -51,7 +51,9 @@ desktop integration:
 
 Notifications, the unread badge and `linear://` links need the menu entry that
 `--integrate` adds. Without FUSE installed the AppImage still runs, but unpacks
-itself on every start; install `fuse3` to avoid that.
+itself on every start; install `fuse3` to avoid that. On exit it waits until
+nothing it started from inside the mount is still running, including
+Chromium's crash reporter, and only then unmounts.
 
 ## Linear links
 
@@ -216,7 +218,9 @@ What the patches change on Linux (macOS and Windows code is untouched):
   macOS close behaviour, and launching Linear again focuses that window. Quit
   in the tray menu exits; the next launch restores the window.
   `LINEAR_NO_TRAY=1` or `--no-tray` quits when the window closes
-  (`src/app/tray.js`).
+  (`src/app/tray.js`). The AppImage stays mounted until
+  `chrome_crashpad_handler` has exited, so that helper is not left running
+  from a filesystem that has gone away.
 - **Updater**: off, replaced by the update notification
   (`src/app/update-check.js`).
 
