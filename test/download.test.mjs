@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fetchVerified } from '../scripts/lib/sources.mjs';
 import { download, downloadBackoffMs } from '../scripts/lib/util.mjs';
 
 // No real pause: the backoff schedule is asserted on its own.
@@ -138,6 +139,40 @@ test('download does not retry an HTTP 404', async () => {
     assert.equal(hits, 1);
     assert.equal(existsSync(dest), false);
     assert.equal(existsSync(`${dest}.part`), false);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fetchVerified throws when a retry after a truncated body has the wrong bytes', async () => {
+  let hits = 0;
+  const server = await listen((_req, res) => {
+    hits += 1;
+    if (hits === 1) {
+      res.writeHead(200, { 'content-length': '100' });
+      res.end('short');
+      res.socket.destroy();
+      return;
+    }
+    const body = 'wrong-bytes';
+    res.writeHead(200, { 'content-length': String(body.length) });
+    res.end(body);
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'linear-dl-'));
+  const dest = join(dir, 'installer.exe');
+  try {
+    const { port } = server.address();
+    await assert.rejects(
+      () => fetchVerified({
+        url: `http://127.0.0.1:${port}/file`,
+        file: dest,
+        digest: { algorithm: 'sha512', encoding: 'base64', value: 'not-the-digest' },
+      }),
+      /failed sha512 verification/,
+    );
+    assert.equal(hits, 2);
+    assert.equal(readFileSync(dest, 'utf8'), 'wrong-bytes');
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
