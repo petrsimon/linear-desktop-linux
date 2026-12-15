@@ -33,8 +33,8 @@ require('./notification-log.js').install();
 app.on('browser-window-created', (_event, win) => win.setIcon(ICON_PATH));
 app.whenReady().then(() => {
   startUpdateCheck(ICON_PATH);
-  // The tray is the unread indicator this shell can draw. Linux only;
-  // --no-tray opts out.
+  // The tray is the unread indicator this shell can draw, and it keeps the
+  // process alive after the window closes. Linux only; --no-tray opts out.
   if (process.platform === 'linux') require('./tray.js').install(ICON_PATH);
 });
 

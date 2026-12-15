@@ -83,8 +83,16 @@ links the app itself sends to the browser where they are.
 
 Linear's notifications appear as desktop notifications while the app runs,
 except while a Linear window is focused (as on macOS and Windows). Closing the
-window quits the app, so nothing arrives until it's started again. Check
-Linear's settings (Notifications) for which kinds go to the desktop; that's
+window hides it to the tray, so Linear keeps running and notifications keep
+arriving. Quit from the tray menu (**Quit Linear**); Ctrl+Q and File → Quit
+do the same. While something is unread the tray icon shows a red dot, and the
+tooltip and menu show the count ("3 unread", or "Unread notifications" when
+Linear sends a dot rather than a number).
+
+Set `LINEAR_NO_TRAY=1`, or start Linear with `--no-tray`, to skip the tray
+and quit when the last window closes.
+
+Check Linear's settings (Notifications) for which kinds go to the desktop; that's
 separate from mobile.
 
 Missing one? `~/.config/Linear/logs/linux-notifications.log` lists every
@@ -204,8 +212,10 @@ What the patches change on Linux (macOS and Windows code is untouched):
 - **Unread badge**: the Unity LauncherEntry API, which KDE Plasma, Dash-to-Dock
   and Ubuntu Dock show, and a dot on the tray icon where that signal isn't
   drawn (`src/app/badge.js`, `src/app/tray.js`).
-- **Window lifecycle**: closing the last window quits, and the window is
-  restored next launch, as on Windows.
+- **Window lifecycle**: closing the last window hides it to the tray. Quit in
+  the tray menu exits, and the next launch restores the window, as on Windows.
+  `LINEAR_NO_TRAY=1` or `--no-tray` quits when the window closes
+  (`src/app/tray.js`).
 - **Updater**: off, replaced by the update notification
   (`src/app/update-check.js`).
 

@@ -6,7 +6,13 @@
 //
 // The unread count still goes through app.setBadgeCount. This module hears
 // the same update via badge.onChange and draws a dot; the number stays in
-// the tooltip and the menu. LINEAR_NO_TRAY=1 or --no-tray skips the icon.
+// the tooltip and the menu.
+//
+// Closing the last window hides it, so notifications keep arriving. Quit
+// (tray menu, Ctrl+Q, File → Quit) calls app.quit(), which emits before-quit
+// before any window closes. That sets `quitting`, the window is allowed to
+// close, and Linear's will-quit / window-all-closed path still runs.
+// LINEAR_NO_TRAY=1 or --no-tray installs none of this.
 
 const { onChange } = require('./badge.js');
 
@@ -88,6 +94,12 @@ function clickAction({ visible, focused }) {
   return visible && focused ? 'hide' : 'show';
 }
 
+// Hiding leaves the window alive, so window-all-closed does not fire. A real
+// quit has already set `quitting`, and the window must actually close.
+function shouldHideOnClose({ quitting, lastVisible }) {
+  return !quitting && lastVisible;
+}
+
 function electronMenu(template, actions) {
   return template.map((item) => {
     if (item.action === 'open') return { label: item.label, click: actions.open };
@@ -134,6 +146,7 @@ function install(iconPath) {
   const tray = new Tray(plain);
   let unread = 0;
   let marker = false;
+  let quitting = false;
   let lastFocused = null;
 
   const remember = (win) => {
@@ -188,7 +201,41 @@ function install(iconPath) {
     render();
   });
 
+  // will-quit stays Linear's session exit. before-quit is the signal that
+  // Quit was requested, and it runs before the windows receive close.
+  // Linear's own before-quit handlers are registered at startup, so a quit
+  // they cancelled is already visible on the event.
+  app.on('before-quit', (event) => {
+    if (!event.defaultPrevented) quitting = true;
+  });
+
+  const onClose = (win, event) => {
+    const visible = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible());
+    const lastVisible = visible.length === 1 && visible[0] === win;
+    if (!shouldHideOnClose({ quitting, lastVisible })) return;
+    // The window stays alive, so window-all-closed does not fire and Linear
+    // does not quit. On a real quit `quitting` is already set, this returns
+    // above, and that handler still runs.
+    event.preventDefault();
+    remember(win);
+    win.hide();
+  };
+
+  const attach = (win) => {
+    if (win.isDestroyed()) return;
+    // `on`, not `once`: the hidden window is closed for real on quit.
+    win.on('close', (event) => onClose(win, event));
+  };
+
+  for (const win of BrowserWindow.getAllWindows()) attach(win);
+  app.on('browser-window-created', (_event, win) => attach(win));
   app.on('browser-window-focus', (_event, win) => remember(win));
+
+  // Launching Linear again, and a linear:// link, both arrive as
+  // second-instance (single-instance lock; not macOS open-url). Show first
+  // so Linear's handler, which applies the link, finds the window on screen.
+  app.prependListener('second-instance', () => show(preferred()));
+
   render();
 }
 
@@ -199,6 +246,7 @@ module.exports = {
   menuTemplate,
   tooltipText,
   clickAction,
+  shouldHideOnClose,
   trayDisabled,
   isMarkerBadge,
 };

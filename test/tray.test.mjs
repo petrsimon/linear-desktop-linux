@@ -9,6 +9,7 @@ const {
   menuTemplate,
   tooltipText,
   clickAction,
+  shouldHideOnClose,
   trayDisabled,
   isMarkerBadge,
 } = require('../src/app/tray.js');
@@ -105,6 +106,12 @@ test('tray click hides a focused window and shows any other', () => {
   assert.equal(clickAction({ visible: true, focused: true }), 'hide');
   assert.equal(clickAction({ visible: true, focused: false }), 'show');
   assert.equal(clickAction({ visible: false, focused: false }), 'show');
+});
+
+test('closing hides only the last visible window, and a real quit does not', () => {
+  assert.equal(shouldHideOnClose({ quitting: false, lastVisible: true }), true);
+  assert.equal(shouldHideOnClose({ quitting: false, lastVisible: false }), false);
+  assert.equal(shouldHideOnClose({ quitting: true, lastVisible: true }), false);
 });
 
 test('tray opt-out is the env var or the switch', () => {
