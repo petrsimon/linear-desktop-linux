@@ -27,7 +27,8 @@ as_user() {
   cache="$HOME/.cache/linear-desktop-linux"
   apps="$HOME/.local/share/applications"
   mkdir -p "$cache/downloads"
-  cp /e2e/seed/* "$cache/downloads/"
+  # .cache may contain subdirs (e.g. reports/); seed only top-level downloaded files.
+  find /e2e/seed -maxdepth 1 -type f -exec cp {} "$cache/downloads/" \;
   if [ "$E2E_MODE" = --open-links ]; then
     # A browser that currently handles web links, as on a desktop.
     mkdir -p "$apps" "$HOME/.config"
