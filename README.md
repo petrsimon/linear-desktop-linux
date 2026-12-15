@@ -132,10 +132,10 @@ staging directory; the previous output stays in place.
 
 | Check | What a pass shows | What it does not show |
 |---|---|---|
-| `authenticode` | The Windows installer is signed by Linear Orbit, Inc. (organization, serial number 7241468, jurisdiction US), every signature line is ok, and the timestamp verifies | That the signing key was not stolen, or that the files inside are harmless. A new certificate serial (a renewal) is a warning |
-| `clamav` | ClamAV scanned the installer, the unpacked app, and the staged build (including the AppImage) and matched no signature | Malware the database has never seen. A missing summary, zero files, or `Heuristics.Limits.Exceeded` fails the check. If `freshclam` fails and the database is under 48 hours old, the check warns and still scans |
+| `authenticode` | The Windows installer's primary signature is Linear Orbit, Inc. (organization, serial number 7241468, jurisdiction US), that signature's own verification is ok, and its timestamp verifies | That the signing key was not stolen, or that the files inside are harmless. A new certificate serial (a renewal) is a warning |
+| `clamav` | ClamAV scanned the installer, the unpacked app, and the staged build (including the AppImage) and matched no signature. Expect about 10 minutes | Malware the database has never seen. Each target is scanned on its own. A missing summary, zero files, a contradictory summary, or `Heuristics.Limits.Exceeded` fails the check. If `freshclam` fails and the database is under 48 hours old, the check warns and still scans |
 | `electron-eol` | Linear's Electron `x.y.z` major is still supported, and the endoflife.date document is for that major | Individual Chromium vulnerabilities. A version that is not `x.y.z`, a document for another major, or an unreachable endoflife.date fails the build |
-| `vulns` | trivy scanned `pnpm-lock.yaml` and reported no high or critical advisories, and OSV has nothing high, critical or already fixed for the Electron in use and, when bundled, node-pty | A lower-severity advisory with no fix, which is a warning. trivy is not pointed at the built app |
+| `vulns` | trivy scanned `pnpm-lock.yaml`, listed its packages, and reported no high or critical advisories. OSV has nothing high, critical, already fixed, or of unknown severity for the Electron in use and, when bundled, node-pty | A lower-severity advisory with no fix, which is a warning. trivy is not pointed at the built app |
 | `inventory` | Native binaries, npm dependencies and the hosts in `out/main` and `out/preload` (`.js`, `.mjs`, `.cjs`, including `ws` and `wss`) match the last accepted build | That a new host is safe. A new native binary, a new or changed dependency, or a new host stops the build until `--accept-review`. Removals are only noted. The first scanned build records a baseline |
 
 A scanner that is not installed fails the check and names what to install.
@@ -151,12 +151,15 @@ Needs `osslsigncode`, ClamAV (`freshclam` and `clamscan`) and `trivy` on `PATH`.
 | `--electron-patch exact\|latest` | Keep Linear's Electron, or build with the latest release of that major (default `exact`). Still verified against Electron's published SHA-256. `latest` requires `--scan` |
 | `--ca-bundle <file>` | CA bundle for the signature. Otherwise `/etc/ssl/certs/ca-certificates.crt`, then `/etc/pki/tls/certs/ca-bundle.crt`, then `/etc/ssl/cert.pem` |
 | `--clamav-db <dir>` | ClamAV databases (default `$XDG_CACHE_HOME/linear-desktop-linux/clamav`, or `~/.cache/linear-desktop-linux/clamav`) |
+| `--state-dir <dir>` | Where the inventory baseline is kept (default `$XDG_STATE_HOME/linear-desktop-linux`, or `~/.local/state/linear-desktop-linux`). Not the download cache |
 
 The report is `<cache>/reports/linear-<version>-<arch>-<time>.json`.
-`BUILD-INFO.json` lists one status per check. The baseline is
-`<cache>/baselines/linear-<arch>.json`, and it is written only after the
-build has succeeded with no skipped check. A file that is present but not a
-baseline fails the build. It includes the Authenticode certificate serial.
+`BUILD-INFO.json` lists one status per check and, when an AppImage or tarball
+was built, its sha256. The baseline is
+`<state-dir>/baselines/linear-<arch>.json`, and it is written only after the
+build has succeeded with no skipped check. A missing baseline is a warning
+that names that path. A file that is present but not a baseline fails the
+build. It includes the Authenticode certificate serial.
 
 `scripts/update.sh` updates an AppImage installed from this checkout. It
 refuses a dirty tree unless `--allow-dirty` is set, fetches `upstream` and
@@ -165,13 +168,15 @@ and the build continues), installs dependencies from the lockfile, rebuilds
 `node-pty` when the vendored copy's version differs, then builds with
 `--appimage --scan --electron-patch latest`. It never merges `upstream`: the
 checked-out commit stays the pin you reviewed. `--skip-check` and
-`--accept-review` are refused unless `--allow-unchecked` is also set, and the
-report is rejected if any check failed, was skipped, or needs review (review
-is allowed with `--accept-review`). On success it keeps `Linear.AppImage` as
-`Linear.AppImage.prev` and installs the new one into `LINEAR_APPIMAGE_DIR`
-(default `~/Applications`). If `--integrate` fails, the previous AppImage is
-put back. Further arguments are passed through to the build. The last line it
-prints is the report path.
+`--accept-review` are refused unless `--allow-unchecked` is also set. The
+report must contain exactly one result for each check, and each status must
+be `pass`, `warn`, or `review` (review only with `--accept-review`). It copies
+the new AppImage to `Linear.AppImage.new`, checks that copy's sha256 against
+the report, and only then moves the installed `Linear.AppImage` aside to
+`Linear.AppImage.prev`. A failure before that move leaves the installed file
+alone. The directory is `LINEAR_APPIMAGE_DIR` (default `~/Applications`). If
+`--integrate` fails, the previous AppImage is put back. Further arguments are
+passed through to the build. The last line it prints is the report path.
 
 `scripts/review-upstream.sh` fetches `upstream` and prints the commits and
 the diff stat you have not taken. The full diff is written to
