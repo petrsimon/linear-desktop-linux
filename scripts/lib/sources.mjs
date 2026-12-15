@@ -67,9 +67,11 @@ export async function fetchElectron({ version, arch, cacheDir }) {
 }
 
 // Linear.exe embeds Chromium's user-agent template, "Electron/<version>".
-// Scanned in chunks; the overlap keeps a match from being split across two.
+// The token includes a prerelease when one is present. Truncating it to
+// x.y.z would let electron-eol treat a beta as that release. Scanned in
+// chunks; the overlap keeps a match from being split across two.
 export async function detectElectronVersion(exePath) {
-  const needle = /Electron\/(\d+\.\d+\.\d+)/g;
+  const needle = /Electron\/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)*(?:\+[0-9A-Za-z.-]+)?)/g;
   const chunk = Buffer.alloc(8 * 1024 * 1024);
   const found = new Set();
   const handle = await open(exePath, 'r');

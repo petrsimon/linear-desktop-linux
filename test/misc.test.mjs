@@ -57,6 +57,9 @@ test('Electron version is found across a read-chunk boundary', async () => {
   closeSync(fd);
   try {
     assert.equal(await detectElectronVersion(file), '44.9.1');
+    const pre = join(dir, 'pre.exe');
+    writeFileSync(pre, 'Mozilla/5.0 Electron/44.9.1-nightly.20261215 Chrome/120.0');
+    assert.equal(await detectElectronVersion(pre), '44.9.1-nightly.20261215');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
