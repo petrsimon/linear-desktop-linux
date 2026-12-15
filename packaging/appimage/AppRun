@@ -135,8 +135,9 @@ refresh_desktop_caches() {
 # that path, including chrome_crashpad_handler.
 mount_busy() {
   # One ls: a readlink per pid forks hundreds of times and quitting takes seconds.
+  # "--": the pattern starts with "-", and grep would otherwise parse it as flags.
   # shellcheck disable=SC2010
-  ls -ld /proc/[0-9]*/exe 2>/dev/null | grep -F "-> $here/" >/dev/null && return 0
+  ls -ld /proc/[0-9]*/exe 2>/dev/null | grep -F -- "-> $here/" >/dev/null && return 0
   return 1
 }
 
@@ -177,9 +178,14 @@ while :; do
   kill -0 "$child" 2>/dev/null || break
 done
 
-# About 100ms, up to about 10s. sleep's fraction is what Linux sleep(1) accepts.
+# About 100ms per try, 100 tries (about 10s). Tests set LINEAR_APPRUN_DRAIN_TICKS
+# lower. sleep's fraction is what Linux sleep(1) accepts.
 ticks=0
-while [ "$ticks" -lt 100 ]; do
+case "${LINEAR_APPRUN_DRAIN_TICKS:-}" in
+  ''|*[!0-9]*) drain_ticks=100 ;;
+  *) drain_ticks=$LINEAR_APPRUN_DRAIN_TICKS ;;
+esac
+while [ "$ticks" -lt "$drain_ticks" ]; do
   if ! mount_busy; then
     break
   fi
