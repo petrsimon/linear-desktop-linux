@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { detectElectronVersion } from '../scripts/lib/sources.mjs';
+import { detectElectronVersion, stageInstaller } from '../scripts/lib/sources.mjs';
 
 const require = createRequire(import.meta.url);
 const { badgeCount } = require('../src/app/badge.js');
@@ -88,6 +89,26 @@ test('notification log: outcome per notification, trimmed when large', () => {
     for (let i = 0; i < 300; i++) append(file, line);
     const size = readFileSync(file).length;
     assert.ok(size < 300 * 1024 && size > 100 * 1024, String(size));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stageInstaller copies the installer and rechecks its SHA-512', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'linear-stage-'));
+  try {
+    const source = join(dir, 'cache', 'Linear Setup 1.32.10.exe');
+    mkdirSync(join(dir, 'cache'), { recursive: true });
+    writeFileSync(source, 'installer-bytes');
+    const sha512 = createHash('sha512').update('installer-bytes').digest('base64');
+    const dest = join(dir, 'work', 'Linear Setup 1.32.10.exe');
+    assert.equal(await stageInstaller({ source, dest, sha512 }), dest);
+    assert.equal(readFileSync(dest, 'utf8'), 'installer-bytes');
+    assert.equal(readFileSync(source, 'utf8'), 'installer-bytes');
+    await assert.rejects(
+      () => stageInstaller({ source, dest: join(dir, 'other', 'setup.exe'), sha512: 'not-the-digest' }),
+      /failed SHA-512 verification/,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

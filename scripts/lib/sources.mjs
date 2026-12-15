@@ -3,8 +3,8 @@
 // verified against a published digest.
 
 import { existsSync } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { cp, mkdir, open } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { FEED_URL, parseLatestYml } from '../../src/app/release-feed.js';
 import { BuildError, download, fetchText, hashFile, log } from './util.mjs';
 
@@ -43,7 +43,18 @@ export async function fetchInstaller({ version, sha512, cacheDir }) {
     file: join(cacheDir, fileName),
     digest: { algorithm: 'sha512', encoding: 'base64', value: expected },
   });
-  return { version: wanted, file };
+  return { version: wanted, file, sha512: expected };
+}
+
+// The cache file is shared with later builds. Authenticode, ClamAV and
+// extraction run on a private copy, re-hashed so a change in the cache
+// between the download check and the scan cannot be what gets unpacked.
+export async function stageInstaller({ source, dest, sha512 }) {
+  await mkdir(dirname(dest), { recursive: true });
+  await cp(source, dest);
+  const actual = await hashFile(dest, 'sha512', 'base64');
+  if (actual !== sha512) throw new BuildError('the installer copy failed SHA-512 verification');
+  return dest;
 }
 
 export async function fetchElectron({ version, arch, cacheDir }) {

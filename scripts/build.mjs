@@ -18,13 +18,13 @@
 // With --scan, the security gate (lib/gate/) runs before that swap.
 
 import { cp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createPackageWithOptions, extractAll } from '@electron/asar';
 import { flipFuses, FuseV1Options, FuseVersion } from '@electron/fuses';
 import { applyPatches, HIDE_LOCAL_TERMINAL_PATCH } from './lib/patches.mjs';
-import { detectElectronVersion, fetchElectron, fetchInstaller } from './lib/sources.mjs';
+import { detectElectronVersion, fetchElectron, fetchInstaller, stageInstaller } from './lib/sources.mjs';
 import { buildAppImage, checkAppImagePrerequisites } from './lib/appimage.mjs';
 import { extract } from './lib/seven-zip.mjs';
 import { CHECK_IDS, createGate, defaultClamavDb, formatScanLine } from './lib/gate/index.mjs';
@@ -237,14 +237,19 @@ async function build(opts) {
 
   try {
     await rm(work, { recursive: true, force: true });
+    const installerFile = await stageInstaller({
+      source: installer.file,
+      dest: join(work, basename(installer.file)),
+      sha512: installer.sha512,
+    });
     // A bad signature or a known-bad installer stops the build before it is unpacked.
     if (gate) {
-      await gate.authenticode(installer.file);
-      await gate.clamav([installer.file]);
+      await gate.authenticode(installerFile);
+      await gate.clamav([installerFile]);
     }
 
     log('extracting the Windows app');
-    const win = await extractWindowsApp(installer.file, opts.arch, join(work, 'win'));
+    const win = await extractWindowsApp(installerFile, opts.arch, join(work, 'win'));
     linearElectronVersion = await detectElectronVersion(win.exe);
     log(`Linear ${installer.version} ships Electron ${linearElectronVersion}`);
     electronVersion = gate ? await gate.electronEol(linearElectronVersion) : linearElectronVersion;
