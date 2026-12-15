@@ -52,19 +52,31 @@ test('the newer of daily.cvd and daily.cld is the database age', async () => {
 });
 
 test('clamscan: exit 0 is clean, infections and other exits fail', () => {
-  const output = '/tmp/a.exe: Eicar-Test-Signature FOUND\n/tmp/b.dll: Win.Malware FOUND\nInfected files: 2\n';
-  assert.deepEqual(parseClamscan(output), [
+  const output = '/tmp/a.exe: Eicar-Test-Signature FOUND\n/tmp/b.dll: Win.Malware FOUND\nScanned files: 2\nInfected files: 2\n';
+  assert.deepEqual(parseClamscan(output).infected, [
     { file: '/tmp/a.exe', signature: 'Eicar-Test-Signature' },
     { file: '/tmp/b.dll', signature: 'Win.Malware' },
   ]);
-  assert.equal(decideClamscan({ exitCode: 0, output: 'OK\n' }).status, 'pass');
+  assert.equal(parseClamscan(output).scannedFiles, 2);
+  const clean = decideClamscan({ exitCode: 0, output: 'Scanned files: 12\nInfected files: 0\n' });
+  assert.equal(clean.status, 'pass');
+  assert.match(clean.summary, /12 files/);
   const infected = decideClamscan({ exitCode: 1, output });
   assert.equal(infected.status, 'fail');
   assert.match(infected.summary, /\/tmp\/a.exe: Eicar-Test-Signature/);
   assert.equal(infected.infected.length, 2);
   // A FOUND line is a failure even when the exit status says clean.
   assert.equal(decideClamscan({ exitCode: 0, output }).status, 'fail');
-  assert.match(decideClamscan({ exitCode: 2, output: 'ERROR' }).summary, /exit 2/);
+  assert.match(decideClamscan({ exitCode: 2, output: 'ERROR\nScanned files: 1\n' }).summary, /exit 2/);
+  assert.match(decideClamscan({ exitCode: 0, output: 'OK\n' }).summary, /summary missing/);
+  assert.match(decideClamscan({ exitCode: 0, output: 'Scanned files: 0\n' }).summary, /scanned 0 files/);
+  const limited = decideClamscan({
+    exitCode: 2,
+    output: '/big.exe: Heuristics.Limits.Exceeded.MaxFileSize FOUND\nScanned files: 1\n',
+  });
+  assert.equal(limited.status, 'fail');
+  assert.equal(limited.limitsExceeded, true);
+  assert.match(limited.summary, /Heuristics\.Limits\.Exceeded/);
 });
 
 test('a missing freshclam fails the check', async () => {
@@ -99,7 +111,7 @@ test('a young database is a warning when freshclam cannot update, and an old one
       capture: async (cmd) => {
         if (cmd === 'freshclam') return { code: 11, stdout: '', stderr: 'mirror down' };
         scanned = true;
-        return { code: 0, stdout: '', stderr: '' };
+        return { code: 0, stdout: 'Scanned files: 4\n', stderr: '' };
       },
     });
     assert.equal(young.status, 'warn');
@@ -139,13 +151,14 @@ test('the scan raises the default size limits', async () => {
       capture: async (cmd, commandArgs) => {
         if (cmd === 'freshclam') return { code: 0, stdout: '', stderr: '' };
         args = commandArgs;
-        return { code: 0, stdout: '', stderr: '' };
+        return { code: 0, stdout: 'Scanned files: 2\n', stderr: '' };
       },
     });
     assert.equal(result.status, 'pass');
     assert.ok(args.includes('--max-filesize=1000M'));
     assert.ok(args.includes('--max-scansize=4000M'));
-    assert.ok(args.includes('--infected'));
+    assert.ok(args.includes('--alert-exceeds-max=yes'));
+    assert.equal(args.includes('--infected'), false);
     assert.deepEqual(args.slice(-2), ['/installer.exe', '/staged']);
   } finally {
     rmSync(dir, { recursive: true, force: true });

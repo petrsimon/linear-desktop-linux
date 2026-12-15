@@ -47,25 +47,46 @@ export async function newestDailyMtime(db) {
 
 export function parseClamscan(output) {
   const infected = [];
+  let scannedFiles = null;
+  let limitsExceeded = false;
   for (const line of output.split('\n')) {
+    if (line.includes('Heuristics.Limits.Exceeded')) limitsExceeded = true;
     const match = /^(.*): (.*) FOUND\s*$/.exec(line);
     if (match) infected.push({ file: match[1], signature: match[2] });
+    const scanned = /^Scanned files:\s*(\d+)\s*$/.exec(line.trim());
+    if (scanned) scannedFiles = Number(scanned[1]);
   }
-  return infected;
+  return { infected, scannedFiles, limitsExceeded };
 }
 
 export function decideClamscan({ exitCode, output }) {
-  const infected = parseClamscan(output);
-  if (exitCode === 0 && infected.length === 0) return { status: 'pass', summary: 'no infections', infected };
+  const { infected, scannedFiles, limitsExceeded } = parseClamscan(output);
+  const listed = infected.map((item) => `${item.file}: ${item.signature}`).join('\n');
+  const details = { infected, scannedFiles, limitsExceeded };
+  if (limitsExceeded) {
+    return {
+      status: 'fail',
+      summary: ['ClamAV hit a scan limit (Heuristics.Limits.Exceeded)', listed].filter(Boolean).join('\n'),
+      ...details,
+    };
+  }
+  if (scannedFiles == null) {
+    return { status: 'fail', summary: 'clamscan summary missing (no Scanned files count)', ...details };
+  }
+  if (scannedFiles === 0) {
+    return { status: 'fail', summary: 'clamscan scanned 0 files', ...details };
+  }
+  if (exitCode === 0 && infected.length === 0) {
+    return { status: 'pass', summary: `no infections (${scannedFiles} files)`, ...details };
+  }
   if (exitCode === 1 || infected.length > 0) {
-    const listed = infected.map((item) => `${item.file}: ${item.signature}`).join('\n');
     return {
       status: 'fail',
       summary: listed || 'clamscan reported an infection but named no file',
-      infected,
+      ...details,
     };
   }
-  return { status: 'fail', summary: `clamscan failed (exit ${exitCode})`, infected };
+  return { status: 'fail', summary: `clamscan failed (exit ${exitCode})`, ...details };
 }
 
 function tail(text) {
@@ -114,7 +135,7 @@ export async function checkClamav({ db, targets, now = () => Date.now(), update 
     result = await capture('clamscan', [
       `--database=${db}`,
       '-r',
-      '--infected',
+      '--alert-exceeds-max=yes',
       '--max-filesize=1000M',
       '--max-scansize=4000M',
       ...targets,
