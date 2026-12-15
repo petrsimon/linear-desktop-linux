@@ -1,0 +1,138 @@
+// Linear's Windows installer is Authenticode-signed. osslsigncode checks the
+// signature against a CA bundle; the build then requires the signer to be
+// Linear Orbit, Inc., not merely "some chain that verifies".
+
+import { existsSync } from 'node:fs';
+import { basename } from 'node:path';
+import { BuildError, capture as captureCommand, log } from '../util.mjs';
+import { isEnoent, missingTool } from './tool.mjs';
+
+// osslsigncode escapes commas in the distinguished name. Both attributes are
+// required: a certificate that only copies the CN must not pass.
+export const EXPECTED_SIGNER_SUBJECT = String.raw`CN=Linear Orbit\, Inc.,O=Linear Orbit\, Inc.`;
+
+export const CA_BUNDLE_CANDIDATES = [
+  '/etc/ssl/certs/ca-certificates.crt',
+  '/etc/pki/tls/certs/ca-bundle.crt',
+  '/etc/ssl/cert.pem',
+];
+
+export function resolveCaBundle(explicit, exists = existsSync) {
+  if (explicit) {
+    if (!exists(explicit)) return { ok: false, error: `--ca-bundle not found: ${explicit}` };
+    return { ok: true, path: explicit };
+  }
+  for (const path of CA_BUNDLE_CANDIDATES) {
+    if (exists(path)) return { ok: true, path };
+  }
+  return {
+    ok: false,
+    error: `No CA bundle found. Pass --ca-bundle. Looked in: ${CA_BUNDLE_CANDIDATES.join(', ')}`,
+  };
+}
+
+// The primary signer is the first Signer #0 under "Signer's certificate:".
+// Later Signer #0 blocks are the timestamp authority and the chain, and they
+// are a different subject.
+export function parsePrimarySigner(output) {
+  const marker = "Signer's certificate:";
+  const start = output.indexOf(marker);
+  if (start === -1) return null;
+  const after = output.slice(start + marker.length);
+  const header = /Signer #0:[ \t]*\n/.exec(after);
+  if (!header) return null;
+  const lines = [];
+  for (const line of after.slice(header.index + header[0].length).split('\n')) {
+    if (line === '') {
+      if (lines.length) break;
+      continue;
+    }
+    if (!/^\s/.test(line)) break;
+    lines.push(line);
+  }
+  const block = lines.join('\n');
+  const field = (name) => new RegExp(`^\\s*${name}\\s*:\\s*(.*)$`, 'm').exec(block)?.[1]?.trim() ?? '';
+  return {
+    subject: field('Subject'),
+    issuer: field('Issuer'),
+    serial: field('Serial'),
+    notAfter: field('notAfter'),
+  };
+}
+
+export function parseOsslSigncode(output) {
+  const text = output.replace(/\r\n/g, '\n');
+  const signer = parsePrimarySigner(text);
+  const count = /^Number of verified signatures:\s*(\d+)\s*$/m.exec(text)?.[1];
+  return {
+    signatureVerification: /^Signature verification:\s*(\S+)\s*$/m.exec(text)?.[1] ?? '',
+    signatureCount: count == null ? 0 : Number(count),
+    subject: signer?.subject ?? '',
+    issuer: signer?.issuer ?? '',
+    serial: signer?.serial ?? '',
+    notAfter: signer?.notAfter ?? '',
+    timestampTime: /^\s*Timestamp time:\s*(.+)\s*$/m.exec(text)?.[1]?.trim() ?? '',
+  };
+}
+
+export function decideAuthenticode(parsed, { exitCode = 0, previousSerial } = {}) {
+  const problems = [];
+  if (exitCode !== 0) problems.push(`osslsigncode exited ${exitCode}`);
+  if (parsed.signatureVerification !== 'ok') problems.push(`signature verification: ${parsed.signatureVerification || 'missing'}`);
+  if (parsed.signatureCount < 1) problems.push(`verified signatures: ${parsed.signatureCount}`);
+  if (!parsed.subject.includes(EXPECTED_SIGNER_SUBJECT)) problems.push(`unexpected signer: ${parsed.subject || 'missing'}`);
+
+  const details = {
+    subject: parsed.subject,
+    issuer: parsed.issuer,
+    serial: parsed.serial,
+    notAfter: parsed.notAfter,
+    timestampTime: parsed.timestampTime,
+    signatureCount: parsed.signatureCount,
+    signatureVerification: parsed.signatureVerification,
+  };
+  if (problems.length) return { id: 'authenticode', status: 'fail', summary: problems.join('; '), details };
+
+  // A new serial is a renewal, which is expected every few years. It should
+  // be visible in the report and still let the build continue.
+  if (previousSerial && previousSerial !== parsed.serial) {
+    return {
+      id: 'authenticode',
+      status: 'warn',
+      summary: `certificate serial changed (${previousSerial} -> ${parsed.serial}); signature ok`,
+      details: { ...details, previousSerial },
+    };
+  }
+  return {
+    id: 'authenticode',
+    status: 'pass',
+    summary: `signature ok, serial ${parsed.serial}, expires ${parsed.notAfter}, timestamp ${parsed.timestampTime}`,
+    details,
+  };
+}
+
+export async function checkAuthenticode({ installer, caBundle, previousSerial, capture = captureCommand, exists = existsSync }) {
+  const bundle = resolveCaBundle(caBundle, exists);
+  if (!bundle.ok) return { id: 'authenticode', status: 'fail', summary: bundle.error, details: {} };
+  log(`verifying Authenticode of ${basename(installer)}`);
+  let result;
+  try {
+    result = await capture('osslsigncode', [
+      'verify',
+      '-in',
+      installer,
+      '-CAfile',
+      bundle.path,
+      '-TSA-CAfile',
+      bundle.path,
+    ]);
+  } catch (error) {
+    if (isEnoent(error)) return missingTool('authenticode', 'osslsigncode');
+    throw error;
+  }
+  if (result == null) throw new BuildError('osslsigncode produced no result');
+  return decideAuthenticode(parseOsslSigncode(`${result.stdout}\n${result.stderr}`), {
+    exitCode: result.code,
+    previousSerial,
+  });
+}

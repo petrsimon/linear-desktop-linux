@@ -1,0 +1,197 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { createGate, formatScanLine, isBlocking, reportFileName } from '../scripts/lib/gate/index.mjs';
+import { baselinePath } from '../scripts/lib/gate/inventory.mjs';
+
+const exec = promisify(execFile);
+const ossl = readFileSync(new URL('./fixtures/osslsigncode-linear-1.32.10.txt', import.meta.url), 'utf8');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+async function rejectsCli(args, pattern) {
+  await assert.rejects(
+    () => exec(process.execPath, ['scripts/build.mjs', ...args], { cwd: root }),
+    (error) => {
+      assert.match(String(error.stderr), pattern);
+      return true;
+    },
+  );
+}
+
+test('a review blocks unless it was accepted; other statuses do not', () => {
+  assert.equal(isBlocking({ status: 'fail' }, { acceptReview: true }), true);
+  assert.equal(isBlocking({ status: 'review' }, { acceptReview: false }), true);
+  assert.equal(isBlocking({ status: 'review' }, { acceptReview: true }), false);
+  assert.equal(isBlocking({ status: 'warn' }, {}), false);
+  assert.equal(isBlocking({ status: 'pass' }, {}), false);
+  assert.equal(isBlocking({ status: 'skipped' }, {}), false);
+});
+
+test('report names are safe as filenames', () => {
+  const name = reportFileName('1.32.10', 'x64', new Date('2026-12-15T07:50:12.123Z'));
+  assert.equal(name, 'linear-1.32.10-x64-2026-12-15T07-50-12-123Z.json');
+  assert.equal(formatScanLine({ authenticode: 'pass', clamav: 'warn' }), 'authenticode=pass clamav=warn');
+});
+
+function writeTree(dir, host = 'https://api.linear.app/x') {
+  mkdirSync(join(dir, 'out', 'main'), { recursive: true });
+  mkdirSync(join(dir, 'out', 'preload'), { recursive: true });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { left: '1.0.0' }, optionalDependencies: {} }));
+  writeFileSync(join(dir, 'out', 'main', 'index.js'), `fetch("${host}")\n`);
+  writeFileSync(join(dir, 'out', 'preload', 'index.js'), 'fetch("https://linear.app/")\n');
+  writeFileSync(join(dir, 'pty.node'), 'native');
+}
+
+function fakeTools({ clamscan } = {}) {
+  const calls = [];
+  let scans = 0;
+  const capture = async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'osslsigncode') return { code: 0, stdout: ossl, stderr: '' };
+    if (cmd === 'freshclam') return { code: 0, stdout: '', stderr: '' };
+    if (cmd === 'clamscan') {
+      scans += 1;
+      return clamscan ? clamscan(scans) : { code: 0, stdout: '', stderr: '' };
+    }
+    if (cmd === 'trivy') return { code: 0, stdout: '{"Results":null}', stderr: '' };
+    throw new Error(cmd);
+  };
+  return { calls, capture };
+}
+
+test('a clean gate keeps the signer serial and writes the baseline only after commit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'linear-gate-'));
+  const tree = join(dir, 'tree');
+  writeTree(tree);
+  writeFileSync(join(dir, 'ca.crt'), 'ca');
+  const { calls, capture } = fakeTools();
+  try {
+    const gate = createGate({
+      cache: dir,
+      arch: 'x64',
+      caBundle: join(dir, 'ca.crt'),
+      clamavDb: join(dir, 'clam'),
+      electronPatch: 'latest',
+      root: dir,
+      capture,
+      fetchText: async () => JSON.stringify({ result: { name: '35', isEol: false, eolFrom: null, latest: { name: '35.0.1' } } }),
+    });
+    await gate.authenticode(join(dir, 'setup.exe'));
+    await gate.clamav([join(dir, 'setup.exe')]);
+    await gate.clamav([tree]);
+    assert.equal(await gate.electronEol('35.0.0'), '35.0.1');
+    await gate.inventory(tree, { linearVersion: '1.32.10' });
+    await gate.vulns({});
+    assert.deepEqual(gate.summary(), {
+      authenticode: 'pass',
+      clamav: 'pass',
+      'electron-eol': 'warn',
+      inventory: 'warn',
+      vulns: 'pass',
+    });
+    assert.equal(calls.filter((cmd) => cmd === 'freshclam').length, 1);
+    assert.equal(calls.filter((cmd) => cmd === 'clamscan').length, 2);
+    assert.equal(gate.results.find((result) => result.id === 'clamav').details.scans.length, 2);
+
+    const path = baselinePath(dir, 'x64');
+    assert.equal(existsSync(path), false);
+    assert.equal(await gate.commitBaseline(), path);
+    const doc = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(doc.authenticodeSerial, '4A89DD54872F3E835FD75D25');
+    assert.deepEqual(doc.hosts, ['api.linear.app', 'linear.app']);
+    assert.deepEqual(doc.nativeBinaries, ['pty.node']);
+
+    const report = await gate.writeReport({ linearVersion: '1.32.10', linearElectronVersion: '35.0.0', electronVersion: '35.0.1' });
+    assert.match(report, /linear-1\.32\.10-x64-/);
+    assert.equal(JSON.parse(readFileSync(report, 'utf8')).checks.length, 5);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a new host fails the gate and leaves the previous baseline in place', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'linear-gate-'));
+  const tree = join(dir, 'tree');
+  writeTree(tree);
+  try {
+    const first = createGate({ cache: dir, arch: 'x64', root: dir, skip: new Set(['authenticode', 'clamav', 'electron-eol', 'vulns']) });
+    await first.inventory(tree, { linearVersion: '1.0.0' });
+    await first.commitBaseline();
+
+    writeTree(tree, 'https://evil.example/x');
+    const second = createGate({ cache: dir, arch: 'x64', root: dir, skip: new Set(['authenticode', 'clamav', 'electron-eol', 'vulns']) });
+    await assert.rejects(() => second.inventory(tree, { linearVersion: '1.0.1' }), /new host evil.example/);
+    const doc = JSON.parse(readFileSync(baselinePath(dir, 'x64'), 'utf8'));
+    assert.deepEqual(doc.hosts, ['api.linear.app', 'linear.app']);
+    assert.equal(doc.linearVersion, '1.0.0');
+
+    const accepted = createGate({
+      cache: dir,
+      arch: 'x64',
+      root: dir,
+      acceptReview: true,
+      skip: new Set(['authenticode', 'clamav', 'electron-eol', 'vulns']),
+    });
+    await accepted.inventory(tree, { linearVersion: '1.0.1' });
+    assert.equal(accepted.summary().inventory, 'review');
+    await accepted.commitBaseline();
+    assert.ok(JSON.parse(readFileSync(baselinePath(dir, 'x64'), 'utf8')).hosts.includes('evil.example'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stored certificate serial that no longer matches warns', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'linear-gate-'));
+  mkdirSync(join(dir, 'baselines'));
+  writeFileSync(join(dir, 'ca.crt'), 'ca');
+  writeFileSync(baselinePath(dir, 'x64'), `${JSON.stringify({ authenticodeSerial: 'OLDSERIAL' })}\n`);
+  const { capture } = fakeTools();
+  try {
+    const gate = createGate({
+      cache: dir,
+      arch: 'x64',
+      root: dir,
+      caBundle: join(dir, 'ca.crt'),
+      capture,
+      skip: new Set(['clamav', 'electron-eol', 'vulns', 'inventory']),
+    });
+    await gate.authenticode(join(dir, 'setup.exe'));
+    assert.equal(gate.summary().authenticode, 'warn');
+    assert.match(gate.results[0].summary, /OLDSERIAL -> 4A89DD54872F3E835FD75D25/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an infection on the second scan fails and keeps both scan records', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'linear-gate-'));
+  const { capture } = fakeTools({
+    clamscan: (n) => (n === 1 ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: '/stage/evil.exe: Eicar-Test-Signature FOUND\n', stderr: '' }),
+  });
+  try {
+    const gate = createGate({ cache: dir, arch: 'x64', root: dir, clamavDb: join(dir, 'clam'), capture, skip: new Set(['authenticode']) });
+    await gate.clamav(['/installer']);
+    await assert.rejects(() => gate.clamav(['/stage']), /evil.exe/);
+    const result = gate.results.find((item) => item.id === 'clamav');
+    assert.equal(result.status, 'fail');
+    assert.equal(result.details.scans.length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('build --help lists the gate flags and rejects a bad combination', async () => {
+  const { stdout } = await exec(process.execPath, ['scripts/build.mjs', '--help'], { cwd: root });
+  for (const flag of ['--scan', '--skip-check', '--accept-review', '--electron-patch', '--ca-bundle', '--clamav-db']) {
+    assert.ok(stdout.includes(flag), flag);
+  }
+  await rejectsCli(['--electron-patch', 'latest'], /requires --scan/);
+  await rejectsCli(['--skip-check', 'nope'], /Unknown --skip-check nope/);
+  await rejectsCli(['--electron-patch', 'nightly'], /Unsupported --electron-patch nightly/);
+});

@@ -112,13 +112,35 @@ async function receive(url, part) {
   if (short()) throw retryable(`GET ${url} failed: truncated body (${received} of ${expected} bytes)`);
 }
 
+const execOptions = (env, cwd) => ({ maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env }, cwd });
+
 // Runs a command, failing with its stderr. Throws a BuildError when the
 // command isn't installed.
-export async function run(cmd, args, { env } = {}) {
+export async function run(cmd, args, { env, cwd } = {}) {
   try {
-    await execFileAsync(cmd, args, { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
+    await execFileAsync(cmd, args, execOptions(env, cwd));
   } catch (error) {
     if (error.code === 'ENOENT') throw new BuildError(`"${cmd}" is required but not installed`);
     throw new BuildError(`${cmd} ${args.join(' ')} failed:\n${error.stderr?.toString().trim() || error.message}`);
+  }
+}
+
+// Like run(), but a non-zero status is returned instead of thrown. Scanners
+// report findings that way, and the caller decides what they mean. A missing
+// command is still a BuildError, with code ENOENT so the gate can name it.
+export async function capture(cmd, args, { env, cwd } = {}) {
+  try {
+    const { stdout, stderr } = await execFileAsync(cmd, args, execOptions(env, cwd));
+    return { code: 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') };
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      const missing = new BuildError(`"${cmd}" is required but not installed`);
+      missing.code = 'ENOENT';
+      throw missing;
+    }
+    if (typeof error.code === 'number') {
+      return { code: error.code, stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') };
+    }
+    throw new BuildError(`${cmd} ${args.join(' ')} failed: ${error.message}`);
   }
 }

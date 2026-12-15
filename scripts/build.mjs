@@ -15,6 +15,7 @@
 // Needs only Node 20.12+: archives are read with 7-Zip compiled to
 // WebAssembly, so no system tools are needed. The result is assembled in a staging directory and
 // swapped into place, so a failed build never leaves a half-written output.
+// With --scan, the security gate (lib/gate/) runs before that swap.
 
 import { cp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -26,6 +27,7 @@ import { applyPatches, HIDE_LOCAL_TERMINAL_PATCH } from './lib/patches.mjs';
 import { detectElectronVersion, fetchElectron, fetchInstaller } from './lib/sources.mjs';
 import { buildAppImage, checkAppImagePrerequisites } from './lib/appimage.mjs';
 import { extract } from './lib/seven-zip.mjs';
+import { CHECK_IDS, createGate, defaultClamavDb, formatScanLine } from './lib/gate/index.mjs';
 import { BuildError, log, run } from './lib/util.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,6 +43,14 @@ const USAGE = `Usage: node scripts/build.mjs [options]
   --cache <dir>         Download cache (default: ./.cache)
   --appimage            Also pack linear-<version>-linux-<arch>.AppImage
   --tarball             Also pack the build as a .tar.gz
+  --scan                Run the security gate before replacing the output
+  --skip-check <id>     Skip one gate check (repeatable). The report records it
+  --accept-review       Continue when the inventory check needs review
+  --electron-patch <exact|latest>
+                        With --scan, keep Linear's Electron or use the latest
+                        release of that major (default: exact)
+  --ca-bundle <file>    CA bundle for Authenticode verification
+  --clamav-db <dir>     ClamAV database (default: $XDG_CACHE_HOME/linear-desktop-linux/clamav)
   -h, --help            Show this help`;
 
 function parseCli(argv) {
@@ -54,10 +64,28 @@ function parseCli(argv) {
       cache: { type: 'string', default: join(ROOT, '.cache') },
       appimage: { type: 'boolean', default: false },
       tarball: { type: 'boolean', default: false },
+      scan: { type: 'boolean', default: false },
+      'skip-check': { type: 'string', multiple: true },
+      'accept-review': { type: 'boolean', default: false },
+      'electron-patch': { type: 'string', default: 'exact' },
+      'ca-bundle': { type: 'string' },
+      'clamav-db': { type: 'string', default: defaultClamavDb() },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
   if (!values.help && !NSIS_PAYLOADS[values.arch]) throw new Error(`Unsupported --arch ${values.arch}`);
+  if (!values.help && values['electron-patch'] !== 'exact' && values['electron-patch'] !== 'latest') {
+    throw new Error(`Unsupported --electron-patch ${values['electron-patch']}`);
+  }
+  if (!values.help && values['electron-patch'] === 'latest' && !values.scan) {
+    throw new Error('--electron-patch latest requires --scan');
+  }
+  const skipCheck = values['skip-check'] ?? [];
+  if (!values.help) {
+    for (const id of skipCheck) {
+      if (!CHECK_IDS.includes(id)) throw new Error(`Unknown --skip-check ${id}`);
+    }
+  }
   return {
     arch: values.arch,
     version: values.version,
@@ -66,6 +94,12 @@ function parseCli(argv) {
     cache: resolve(values.cache),
     appimage: values.appimage,
     tarball: values.tarball,
+    scan: values.scan,
+    skipCheck,
+    acceptReview: values['accept-review'],
+    electronPatch: values['electron-patch'],
+    caBundle: values['ca-bundle'] ? resolve(values['ca-bundle']) : undefined,
+    clamavDb: resolve(values['clamav-db']),
     help: values.help,
   };
 }
@@ -182,20 +216,50 @@ async function allOrFirstError(tasks) {
 async function build(opts) {
   if (opts.appimage) await checkAppImagePrerequisites();
   const installer = await fetchInstaller({ version: opts.version, sha512: opts.sha512, cacheDir: opts.cache });
+  const skip = new Set(opts.skipCheck);
+  const gate = opts.scan
+    ? createGate({
+        cache: opts.cache,
+        arch: opts.arch,
+        skip,
+        acceptReview: opts.acceptReview,
+        caBundle: opts.caBundle,
+        clamavDb: opts.clamavDb,
+        electronPatch: opts.electronPatch,
+        root: ROOT,
+      })
+    : null;
   const name = `linear-${installer.version}-linux-${opts.arch}`;
   const work = join(opts.out, `.${name}.partial`);
   const stage = join(work, name);
-  await rm(work, { recursive: true, force: true });
+  let linearElectronVersion;
+  let electronVersion;
 
   try {
+    await rm(work, { recursive: true, force: true });
+    // A bad signature or a known-bad installer stops the build before it is unpacked.
+    if (gate) {
+      await gate.authenticode(installer.file);
+      await gate.clamav([installer.file]);
+    }
+
     log('extracting the Windows app');
     const win = await extractWindowsApp(installer.file, opts.arch, join(work, 'win'));
-    const electronVersion = await detectElectronVersion(win.exe);
-    log(`Linear ${installer.version} ships Electron ${electronVersion}`);
+    linearElectronVersion = await detectElectronVersion(win.exe);
+    log(`Linear ${installer.version} ships Electron ${linearElectronVersion}`);
+    electronVersion = gate ? await gate.electronEol(linearElectronVersion) : linearElectronVersion;
 
     const appAsar = join(work, 'app.asar');
+    // The unpatched tree has to outlive patching: clamav scans it together
+    // with the staged output, after the AppImage exists and before the swap.
+    let unpatched;
     const prepareApp = async () => {
       const icons = await extractIcons(win.exe, join(work, 'icons'));
+      if (gate && !(skip.has('inventory') && skip.has('clamav'))) {
+        unpatched = join(work, 'unpatched');
+        extractAll(win.asar, unpatched);
+      }
+      if (gate) await gate.inventory(unpatched, { linearVersion: installer.version });
       const app = await buildAppAsar({
         source: win.asar,
         icon: icons[256],
@@ -214,13 +278,31 @@ async function build(opts) {
     log('assembling the Linux app');
     await assembleRuntime({ electronZip, appAsar, dir: join(stage, 'app') });
     await writeIntegrationFiles({ icons, dir: stage });
-    const info = { linearVersion: installer.version, electronVersion, arch: opts.arch, patches, localTerminal };
-    await writeFile(join(stage, 'BUILD-INFO.json'), JSON.stringify(info, null, 2) + '\n');
 
     const stagedAppImage = join(work, `${name}.AppImage`);
     if (opts.appimage) {
       await buildAppImage({ dist: stage, arch: opts.arch, root: ROOT, workDir: work, cacheDir: opts.cache, output: stagedAppImage });
     }
+
+    if (gate) {
+      const targets = [unpatched, stage].filter(Boolean);
+      if (opts.appimage) targets.push(stagedAppImage);
+      await gate.clamav(targets);
+      const nodePty = localTerminal.startsWith('node-pty') ? join(ROOT, 'vendor', `node-pty-linux-${opts.arch}`) : null;
+      await gate.vulns({ nodePty });
+    }
+
+    const info = {
+      linearVersion: installer.version,
+      electronVersion,
+      ...(gate ? { linearElectronVersion } : {}),
+      arch: opts.arch,
+      patches,
+      localTerminal,
+      ...(gate ? { scan: gate.summary() } : {}),
+    };
+    await writeFile(join(stage, 'BUILD-INFO.json'), `${JSON.stringify(info, null, 2)}\n`);
+    if (gate) log(`scan: ${formatScanLine(gate.summary())}`);
 
     // Swap everything in at the end; artifacts of an earlier build of the
     // same version that weren't rebuilt are removed rather than left stale.
@@ -231,8 +313,26 @@ async function build(opts) {
     await rename(stage, dist);
     if (appImage) await rename(stagedAppImage, appImage);
     if (tarball) await run('tar', ['-czf', tarball, '-C', opts.out, name]);
+
+    let report;
+    if (gate) {
+      await gate.commitBaseline();
+      report = await gate.writeReport({ linearVersion: installer.version, linearElectronVersion, electronVersion });
+      log(`report: ${report}`);
+    }
     log(`done: ${appImage ?? dist}`);
-    return { ...info, dist, appImage, tarball };
+    return { ...info, dist, appImage, tarball, report };
+  } catch (error) {
+    if (gate?.results.length) {
+      try {
+        const report = await gate.writeReport({ linearVersion: installer.version, linearElectronVersion, electronVersion });
+        log(`report: ${report}`);
+      } catch {
+        // The failing check is already on stderr. A report that cannot be
+        // written must not replace that error.
+      }
+    }
+    throw error;
   } finally {
     await rm(work, { recursive: true, force: true });
   }
