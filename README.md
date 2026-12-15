@@ -123,12 +123,62 @@ pnpm build                    # or: pnpm build --appimage, --arch arm64, --help
 sudo ./dist/linear-<version>-linux-x64/install.sh --system
 ```
 
+## Security gate
+
+`node scripts/build.mjs --scan` checks a Linear update before the new files
+replace `dist`. It is off unless you pass it, so the same build can be used
+without the extra tools. A failed check stops while the result is still in a
+staging directory; the previous output stays in place.
+
+| Check | What a pass shows | What it does not show |
+|---|---|---|
+| `authenticode` | The Windows installer is signed by Linear Orbit, Inc. and the signature chains to a trusted CA, including the timestamp | That the signing key was not stolen, or that the files inside are harmless. A new certificate serial (a renewal) is a warning |
+| `clamav` | No ClamAV signature matched the installer, the unpacked app, or the staged build (including the AppImage) | Malware the database has never seen. If `freshclam` fails and the database is under 48 hours old, the check warns and still scans |
+| `electron-eol` | Linear's Electron major is still supported, according to endoflife.date | Individual Chromium vulnerabilities. If endoflife.date cannot be reached, the build fails |
+| `vulns` | trivy reports no high or critical advisories for this repo's lockfile, or for the bundled `node-pty` | Lower severities, or code trivy does not index |
+| `inventory` | Native binaries, npm dependencies and the hosts in `out/main` and `out/preload` match the last accepted build | That a new host is safe. A new native binary, a new or changed dependency, or a new host stops the build until `--accept-review`. Removals are only noted. The first scanned build records a baseline |
+
+A scanner that is not installed fails the check and names what to install.
+`--skip-check <id>` (repeatable) is the way to skip one, and the report says so.
+
+Needs `osslsigncode`, ClamAV (`freshclam` and `clamscan`) and `trivy` on `PATH`.
+
+| Option | |
+|---|---|
+| `--scan` | Run the gate |
+| `--skip-check <id>` | Skip one check. The report records it |
+| `--accept-review` | Continue when inventory finds something new |
+| `--electron-patch exact\|latest` | Keep Linear's Electron, or build with the latest release of that major (default `exact`). Still verified against Electron's published SHA-256. `latest` requires `--scan` |
+| `--ca-bundle <file>` | CA bundle for the signature. Otherwise `/etc/ssl/certs/ca-certificates.crt`, then `/etc/pki/tls/certs/ca-bundle.crt`, then `/etc/ssl/cert.pem` |
+| `--clamav-db <dir>` | ClamAV databases (default `$XDG_CACHE_HOME/linear-desktop-linux/clamav`, or `~/.cache/linear-desktop-linux/clamav`) |
+
+The report is `<cache>/reports/linear-<version>-<arch>-<time>.json`.
+`BUILD-INFO.json` lists one status per check. The baseline is
+`<cache>/baselines/linear-<arch>.json`, and it is written only after the
+build has succeeded. It includes the Authenticode certificate serial.
+
+`scripts/update.sh` updates an AppImage installed from this checkout. It
+refuses a dirty tree unless `--allow-dirty` is set, fetches `upstream` and
+prints how many commits `upstream/main` is ahead, installs dependencies from
+the lockfile, rebuilds `node-pty` when the vendored copy's version differs,
+then builds with `--appimage --scan --electron-patch latest`. It never merges
+`upstream`: the checked-out commit stays the pin you reviewed. On success it
+keeps `Linear.AppImage` as `Linear.AppImage.prev` and installs the new one
+into `LINEAR_APPIMAGE_DIR` (default `~/Applications`). Further arguments are
+passed through to the build. The last line it prints is the report path.
+
+`scripts/review-upstream.sh` fetches `upstream` and prints the commits and
+the diff stat you have not taken. The full diff is written to
+`.cache/upstream-<sha>.diff`, and the script prints that path. Read it, then
+move this checkout forward yourself when you want that pin.
+
 ## How it works
 
 | Piece | Where |
 |---|---|
 | Installer: fetches the builder release and Node.js if needed, builds, installs | `get.sh` |
 | Build: download and verify, extract (7-Zip compiled to WebAssembly), patch, repack, set Electron fuses | `scripts/build.mjs`, `scripts/lib/` |
+| Optional security gate (`--scan`) and the AppImage update from this checkout | `scripts/lib/gate/`, `scripts/update.sh` |
 | Patches to Linear's minified main process: literal before/after pairs, each must match exactly once or the build fails | `scripts/lib/patches.mjs` |
 | Linux modules packed into the app at `/linux` | `src/app/` |
 | Install script, desktop entry, AppImage launcher, link handler | `packaging/` |
