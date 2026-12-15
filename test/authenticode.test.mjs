@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   CA_BUNDLE_CANDIDATES,
-  EXPECTED_SIGNER_SUBJECT,
+  EXPECTED_SIGNER,
   checkAuthenticode,
   decideAuthenticode,
+  parseDn,
   parseOsslSigncode,
   resolveCaBundle,
 } from '../scripts/lib/gate/authenticode.mjs';
@@ -20,9 +21,12 @@ function parsed(text = fixture) {
 
 test('parses Linear as the primary signer, not the timestamp chain', () => {
   const result = parsed();
+  assert.deepEqual(result.signatureVerifications, ['ok', 'ok']);
   assert.equal(result.signatureVerification, 'ok');
   assert.equal(result.signatureCount, 1);
-  assert.ok(result.subject.includes(EXPECTED_SIGNER_SUBJECT));
+  assert.equal(result.timestampVerified, true);
+  const subject = parseDn(result.subject);
+  for (const [key, value] of Object.entries(EXPECTED_SIGNER)) assert.equal(subject[key], value);
   assert.equal(result.serial, '4A89DD54872F3E835FD75D25');
   assert.equal(result.issuer, 'CN=GlobalSign GCC R45 EV CodeSigning CA 2020,O=GlobalSign nv-sa,C=BE');
   assert.equal(result.notAfter, 'Aug 12 18:51:42 2028 GMT');
@@ -42,10 +46,36 @@ test('wrong subject, a failed signature, or no signatures fail', () => {
   const wrongSubject = fixture.replaceAll(String.raw`CN=Linear Orbit\, Inc.`, String.raw`CN=Other Co\, Inc.`);
   const failed = fixture.replace(/^Signature verification: ok$/m, 'Signature verification: failed');
   const none = fixture.replace('Number of verified signatures: 1', 'Number of verified signatures: 0');
-  assert.equal(decideAuthenticode(parsed(wrongSubject), { exitCode: 0 }).status, 'fail');
+  assert.match(decideAuthenticode(parsed(wrongSubject), { exitCode: 0 }).summary, /unexpected CN/);
   assert.match(decideAuthenticode(parsed(failed), { exitCode: 0 }).summary, /signature verification: failed/);
   assert.match(decideAuthenticode(parsed(none), { exitCode: 0 }).summary, /verified signatures: 0/);
   assert.equal(decideAuthenticode(parsed(), { exitCode: 1 }).status, 'fail');
+});
+
+test('an inexact organization, a CN-only subject, a missing timestamp, or a second failed signature fail', () => {
+  const extraO = fixture.replace(String.raw`O=Linear Orbit\, Inc.`, String.raw`O=Linear Orbit\, Inc. Extra`);
+  assert.match(decideAuthenticode(parsed(extraO), { exitCode: 0 }).summary, /unexpected O: Linear Orbit, Inc\. Extra/);
+
+  const cnOnly = fixture.replace(
+    /^(\s*Subject: )CN=Linear Orbit\\, Inc\.,.*$/m,
+    '$1CN=Linear Orbit\\, Inc.',
+  );
+  const spoof = decideAuthenticode(parsed(cnOnly), { exitCode: 0 });
+  assert.match(spoof.summary, /unexpected O: missing/);
+  assert.match(spoof.summary, /unexpected serialNumber: missing/);
+  assert.match(spoof.summary, /unexpected jurisdictionC: missing/);
+
+  const noTime = fixture.replace(/^\s*Timestamp time:.*\n/m, '');
+  assert.match(decideAuthenticode(parsed(noTime), { exitCode: 0 }).summary, /timestamp time missing/);
+
+  const noVerified = fixture.replace('Timestamp verified using:', 'Timestamp ignored:');
+  assert.match(decideAuthenticode(parsed(noVerified), { exitCode: 0 }).summary, /timestamp was not verified/);
+
+  const secondFailed = `${fixture}\nSignature verification: failed\n`;
+  assert.match(decideAuthenticode(parsed(secondFailed), { exitCode: 0 }).summary, /signature verification: failed/);
+
+  const noLines = fixture.replaceAll('Signature verification:', 'Signature ignored:');
+  assert.match(decideAuthenticode(parsed(noLines), { exitCode: 0 }).summary, /signature verification: missing/);
 });
 
 test('CA bundle: explicit file, then the usual system paths', () => {

@@ -7,9 +7,27 @@ import { basename } from 'node:path';
 import { BuildError, capture as captureCommand, log } from '../util.mjs';
 import { isEnoent, missingTool } from './tool.mjs';
 
-// osslsigncode escapes commas in the distinguished name. Both attributes are
-// required: a certificate that only copies the CN must not pass.
-export const EXPECTED_SIGNER_SUBJECT = String.raw`CN=Linear Orbit\, Inc.,O=Linear Orbit\, Inc.`;
+// Exact distinguished-name values for Linear's primary signer. Extra text on
+// O, or a certificate that only copies the CN, must not pass.
+export const EXPECTED_SIGNER = {
+  CN: 'Linear Orbit, Inc.',
+  O: 'Linear Orbit, Inc.',
+  serialNumber: '7241468',
+  jurisdictionC: 'US',
+};
+
+// osslsigncode writes commas inside a value as `\,`. Split only on the
+// unescaped separators, then put the commas back.
+export function parseDn(subject) {
+  const attrs = {};
+  for (const part of String(subject).split(/(?<!\\),/)) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    attrs[key] = part.slice(eq + 1).replace(/\\,/g, ',').trim();
+  }
+  return attrs;
+}
 
 export const CA_BUNDLE_CANDIDATES = [
   '/etc/ssl/certs/ca-certificates.crt',
@@ -64,23 +82,35 @@ export function parseOsslSigncode(output) {
   const text = output.replace(/\r\n/g, '\n');
   const signer = parsePrimarySigner(text);
   const count = /^Number of verified signatures:\s*(\d+)\s*$/m.exec(text)?.[1];
+  const signatureVerifications = [...text.matchAll(/Signature verification:\s*(\S+)/g)].map((match) => match[1]);
   return {
-    signatureVerification: /^Signature verification:\s*(\S+)\s*$/m.exec(text)?.[1] ?? '',
+    signatureVerifications,
+    signatureVerification: signatureVerifications.find((status) => status !== 'ok') ?? signatureVerifications[0] ?? '',
     signatureCount: count == null ? 0 : Number(count),
     subject: signer?.subject ?? '',
     issuer: signer?.issuer ?? '',
     serial: signer?.serial ?? '',
     notAfter: signer?.notAfter ?? '',
     timestampTime: /^\s*Timestamp time:\s*(.+)\s*$/m.exec(text)?.[1]?.trim() ?? '',
+    timestampVerified: /Timestamp verified using:/.test(text),
   };
 }
 
 export function decideAuthenticode(parsed, { exitCode = 0, previousSerial } = {}) {
   const problems = [];
   if (exitCode !== 0) problems.push(`osslsigncode exited ${exitCode}`);
-  if (parsed.signatureVerification !== 'ok') problems.push(`signature verification: ${parsed.signatureVerification || 'missing'}`);
+  const verifications = parsed.signatureVerifications ?? [];
+  if (verifications.length < 1) problems.push('signature verification: missing');
+  else if (verifications.some((status) => status !== 'ok')) {
+    problems.push(`signature verification: ${verifications.find((status) => status !== 'ok')}`);
+  }
   if (parsed.signatureCount < 1) problems.push(`verified signatures: ${parsed.signatureCount}`);
-  if (!parsed.subject.includes(EXPECTED_SIGNER_SUBJECT)) problems.push(`unexpected signer: ${parsed.subject || 'missing'}`);
+  if (!parsed.timestampTime) problems.push('timestamp time missing');
+  if (!parsed.timestampVerified) problems.push('timestamp was not verified');
+  const subject = parseDn(parsed.subject);
+  for (const [key, value] of Object.entries(EXPECTED_SIGNER)) {
+    if (subject[key] !== value) problems.push(`unexpected ${key}: ${subject[key] ?? 'missing'}`);
+  }
 
   const details = {
     subject: parsed.subject,
