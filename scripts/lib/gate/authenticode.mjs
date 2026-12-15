@@ -20,13 +20,16 @@ export const EXPECTED_SIGNER = {
 // unescaped separators, then put the commas back.
 export function parseDn(subject) {
   const attrs = {};
+  const duplicates = [];
   for (const part of String(subject).split(/(?<!\\),/)) {
     const eq = part.indexOf('=');
     if (eq === -1) continue;
     const key = part.slice(0, eq).trim();
-    attrs[key] = part.slice(eq + 1).replace(/\\,/g, ',').trim();
+    const value = part.slice(eq + 1).replace(/\\,/g, ',').trim();
+    if (Object.hasOwn(attrs, key)) duplicates.push(key);
+    else attrs[key] = value;
   }
-  return attrs;
+  return { attrs, duplicates };
 }
 
 export const CA_BUNDLE_CANDIDATES = [
@@ -78,12 +81,25 @@ export function parsePrimarySigner(output) {
   };
 }
 
+// Each "Signature Index:" starts a signature. The timestamp authority's
+// "Timestamp Server Signature verification" line is not the primary status.
+export function signatureSections(text) {
+  const marks = [...text.matchAll(/^Signature Index:\s*(\d+)\b.*$/gm)];
+  return marks.map((mark, index) => ({
+    index: Number(mark[1]),
+    body: text.slice(mark.index + mark[0].length, marks[index + 1]?.index ?? text.length),
+  }));
+}
+
 export function parseOsslSigncode(output) {
   const text = output.replace(/\r\n/g, '\n');
-  const signer = parsePrimarySigner(text);
+  const primary = signatureSections(text).find((section) => section.index === 0) ?? null;
+  const body = primary?.body ?? '';
+  const signer = primary ? parsePrimarySigner(body) : null;
   const count = /^Number of verified signatures:\s*(\d+)\s*$/m.exec(text)?.[1];
-  const signatureVerifications = [...text.matchAll(/Signature verification:\s*(\S+)/g)].map((match) => match[1]);
+  const signatureVerifications = [...body.matchAll(/^\s*Signature verification:\s*(\S+)\s*$/gm)].map((match) => match[1]);
   return {
+    primary: Boolean(primary),
     signatureVerifications,
     signatureVerification: signatureVerifications.find((status) => status !== 'ok') ?? signatureVerifications[0] ?? '',
     signatureCount: count == null ? 0 : Number(count),
@@ -91,25 +107,33 @@ export function parseOsslSigncode(output) {
     issuer: signer?.issuer ?? '',
     serial: signer?.serial ?? '',
     notAfter: signer?.notAfter ?? '',
-    timestampTime: /^\s*Timestamp time:\s*(.+)\s*$/m.exec(text)?.[1]?.trim() ?? '',
-    timestampVerified: /Timestamp verified using:/.test(text),
+    timestampTime: /^\s*Timestamp time:\s*(.+)\s*$/m.exec(body)?.[1]?.trim() ?? '',
+    timestampVerified: /Timestamp verified using:/.test(body),
   };
 }
 
 export function decideAuthenticode(parsed, { exitCode = 0, previousSerial } = {}) {
   const problems = [];
   if (exitCode !== 0) problems.push(`osslsigncode exited ${exitCode}`);
-  const verifications = parsed.signatureVerifications ?? [];
-  if (verifications.length < 1) problems.push('signature verification: missing');
-  else if (verifications.some((status) => status !== 'ok')) {
-    problems.push(`signature verification: ${verifications.find((status) => status !== 'ok')}`);
-  }
-  if (parsed.signatureCount < 1) problems.push(`verified signatures: ${parsed.signatureCount}`);
-  if (!parsed.timestampTime) problems.push('timestamp time missing');
-  if (!parsed.timestampVerified) problems.push('timestamp was not verified');
-  const subject = parseDn(parsed.subject);
-  for (const [key, value] of Object.entries(EXPECTED_SIGNER)) {
-    if (subject[key] !== value) problems.push(`unexpected ${key}: ${subject[key] ?? 'missing'}`);
+  if (!parsed.primary) {
+    problems.push('primary signature missing');
+  } else {
+    const verifications = parsed.signatureVerifications ?? [];
+    if (verifications.length < 1) problems.push('signature verification: missing');
+    else if (verifications.some((status) => status !== 'ok')) {
+      problems.push(`signature verification: ${verifications.find((status) => status !== 'ok')}`);
+    }
+    if (parsed.signatureCount < 1) problems.push(`verified signatures: ${parsed.signatureCount}`);
+    if (!parsed.timestampTime) problems.push('timestamp time missing');
+    if (!parsed.timestampVerified) problems.push('timestamp was not verified');
+    const { attrs, duplicates } = parseDn(parsed.subject);
+    for (const key of Object.keys(EXPECTED_SIGNER)) {
+      if (duplicates.includes(key)) problems.push(`duplicate ${key}`);
+    }
+    for (const [key, value] of Object.entries(EXPECTED_SIGNER)) {
+      if (duplicates.includes(key)) continue;
+      if (attrs[key] !== value) problems.push(`unexpected ${key}: ${attrs[key] ?? 'missing'}`);
+    }
   }
 
   const details = {

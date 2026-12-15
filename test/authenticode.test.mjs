@@ -21,12 +21,14 @@ function parsed(text = fixture) {
 
 test('parses Linear as the primary signer, not the timestamp chain', () => {
   const result = parsed();
-  assert.deepEqual(result.signatureVerifications, ['ok', 'ok']);
+  assert.equal(result.primary, true);
+  assert.deepEqual(result.signatureVerifications, ['ok']);
   assert.equal(result.signatureVerification, 'ok');
   assert.equal(result.signatureCount, 1);
   assert.equal(result.timestampVerified, true);
-  const subject = parseDn(result.subject);
-  for (const [key, value] of Object.entries(EXPECTED_SIGNER)) assert.equal(subject[key], value);
+  const { attrs, duplicates } = parseDn(result.subject);
+  assert.deepEqual(duplicates, []);
+  for (const [key, value] of Object.entries(EXPECTED_SIGNER)) assert.equal(attrs[key], value);
   assert.equal(result.serial, '4A89DD54872F3E835FD75D25');
   assert.equal(result.issuer, 'CN=GlobalSign GCC R45 EV CodeSigning CA 2020,O=GlobalSign nv-sa,C=BE');
   assert.equal(result.notAfter, 'Aug 12 18:51:42 2028 GMT');
@@ -76,6 +78,22 @@ test('an inexact organization, a CN-only subject, a missing timestamp, or a seco
 
   const noLines = fixture.replaceAll('Signature verification:', 'Signature ignored:');
   assert.match(decideAuthenticode(parsed(noLines), { exitCode: 0 }).summary, /signature verification: missing/);
+});
+
+test('the timestamp status does not satisfy the primary signature, and a repeated O fails', () => {
+  const noPrimaryStatus = fixture.replace(/^Signature verification: ok\n/m, '');
+  const missing = decideAuthenticode(parsed(noPrimaryStatus), { exitCode: 0 });
+  assert.equal(parsed(noPrimaryStatus).timestampVerified, true);
+  assert.match(missing.summary, /signature verification: missing/);
+
+  const duplicated = fixture.replace(
+    String.raw`O=Linear Orbit\, Inc.`,
+    String.raw`O=Linear Orbit\, Inc.,O=Linear Orbit\, Inc.`,
+  );
+  assert.match(decideAuthenticode(parsed(duplicated), { exitCode: 0 }).summary, /duplicate O/);
+
+  const notPrimary = fixture.replace('Signature Index: 0', 'Signature Index: 1');
+  assert.match(decideAuthenticode(parsed(notPrimary), { exitCode: 0 }).summary, /primary signature missing/);
 });
 
 test('CA bundle: explicit file, then the usual system paths', () => {
