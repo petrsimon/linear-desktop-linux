@@ -139,30 +139,52 @@ process.stdin.on("end", () => {
     if (value === "fail" || value === "skipped") { console.error(id + " is " + value); process.exit(1); }
     if (value === "review" && !allowReview) { console.error(id + " needs review"); process.exit(1); }
   }
-  process.stdout.write(appImage + "\n" + reportPath + "\n");
+  if (typeof report.appImageSha256 !== "string" || !/^[0-9a-f]{64}$/.test(report.appImageSha256)) {
+    console.error("scan report has no AppImage sha256");
+    process.exit(1);
+  }
+  process.stdout.write(appImage + "\n" + reportPath + "\n" + report.appImageSha256 + "\n");
 });
 ' "$review_flag") || die "the build did not produce a usable scan report"
 appimage_path=$(printf '%s\n' "$parsed" | sed -n '1p')
 report_path=$(printf '%s\n' "$parsed" | sed -n '2p')
+appimage_sha=$(printf '%s\n' "$parsed" | sed -n '3p')
 if [ -z "$appimage_path" ] || [ ! -f "$appimage_path" ]; then
   die "AppImage not found: $appimage_path"
 fi
 [ -n "$report_path" ] || die "the build did not report a scan report"
+if ! printf '%s\n' "$appimage_sha" | grep -Eq '^[0-9a-f]{64}$'; then
+  die "the build did not report an AppImage sha256"
+fi
 
 dir=${LINEAR_APPIMAGE_DIR:-$HOME/Applications}
 mkdir -p "$dir"
-# Rename the installed app aside first. If the copy fails, put it back.
-if [ -f "$dir/Linear.AppImage" ]; then
-  mv "$dir/Linear.AppImage" "$dir/Linear.AppImage.prev"
-fi
+# Copy and check before touching the installed file. A failure here leaves it.
 if ! cp "$appimage_path" "$dir/Linear.AppImage.new"; then
+  die "could not copy the new AppImage"
+fi
+actual=$(sha256sum -- "$dir/Linear.AppImage.new") || {
+  rm -f "$dir/Linear.AppImage.new"
+  die "could not hash the new AppImage"
+}
+actual=${actual%% *}
+if [ "$actual" != "$appimage_sha" ]; then
+  rm -f "$dir/Linear.AppImage.new"
+  die "AppImage sha256 does not match the report"
+fi
+if ! chmod +x "$dir/Linear.AppImage.new"; then
+  rm -f "$dir/Linear.AppImage.new"
+  die "could not mark the new AppImage executable"
+fi
+if [ -f "$dir/Linear.AppImage" ]; then
+  mv "$dir/Linear.AppImage" "$dir/Linear.AppImage.prev" || die "could not move the installed AppImage aside"
+fi
+if ! mv "$dir/Linear.AppImage.new" "$dir/Linear.AppImage"; then
   if [ -f "$dir/Linear.AppImage.prev" ] && [ ! -e "$dir/Linear.AppImage" ]; then
     mv "$dir/Linear.AppImage.prev" "$dir/Linear.AppImage"
   fi
-  die "could not copy the new AppImage"
+  die "could not install the new AppImage"
 fi
-chmod +x "$dir/Linear.AppImage.new"
-mv "$dir/Linear.AppImage.new" "$dir/Linear.AppImage"
 if ! run_appimage "$dir/Linear.AppImage" --integrate; then
   rm -f "$dir/Linear.AppImage"
   if [ -f "$dir/Linear.AppImage.prev" ]; then

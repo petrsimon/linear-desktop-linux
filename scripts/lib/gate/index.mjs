@@ -202,6 +202,8 @@ export function createGate({
         linearElectronVersion: info.linearElectronVersion ?? null,
         electronVersion: info.electronVersion ?? null,
         acceptReview,
+        appImageSha256: info.appImageSha256 ?? null,
+        tarballSha256: info.tarballSha256 ?? null,
         checks: results,
       };
       await writeAtomic(path, `${JSON.stringify(report, null, 2)}\n`);

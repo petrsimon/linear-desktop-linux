@@ -28,7 +28,7 @@ import { detectElectronVersion, fetchElectron, fetchInstaller, stageInstaller } 
 import { buildAppImage, checkAppImagePrerequisites } from './lib/appimage.mjs';
 import { extract } from './lib/seven-zip.mjs';
 import { CHECK_IDS, createGate, defaultClamavDb, formatScanLine } from './lib/gate/index.mjs';
-import { BuildError, log, run } from './lib/util.mjs';
+import { BuildError, hashFile, log, run } from './lib/util.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const APP_ID = 'linear';
@@ -318,11 +318,22 @@ async function build(opts) {
     await rename(stage, dist);
     if (appImage) await rename(stagedAppImage, appImage);
     if (tarball) await run('tar', ['-czf', tarball, '-C', opts.out, name]);
+    // Hashes are of the files just written. The tarball already contains
+    // BUILD-INFO without its own hash, because that hash is of the tarball.
+    if (appImage) info.appImageSha256 = await hashFile(appImage, 'sha256', 'hex');
+    if (tarball) info.tarballSha256 = await hashFile(tarball, 'sha256', 'hex');
+    if (appImage || tarball) await writeFile(join(dist, 'BUILD-INFO.json'), `${JSON.stringify(info, null, 2)}\n`);
 
     let report;
     if (gate) {
       await gate.commitBaseline();
-      report = await gate.writeReport({ linearVersion: installer.version, linearElectronVersion, electronVersion });
+      report = await gate.writeReport({
+        linearVersion: installer.version,
+        linearElectronVersion,
+        electronVersion,
+        appImageSha256: info.appImageSha256,
+        tarballSha256: info.tarballSha256,
+      });
       log(`report: ${report}`);
     }
     log(`done: ${appImage ?? dist}`);

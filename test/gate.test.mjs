@@ -109,9 +109,18 @@ test('a clean gate keeps the signer serial and writes the baseline only after co
     assert.deepEqual(doc.hosts, ['api.linear.app', 'linear.app']);
     assert.deepEqual(doc.nativeBinaries, ['pty.node']);
 
-    const report = await gate.writeReport({ linearVersion: '1.32.10', linearElectronVersion: '35.0.0', electronVersion: '35.0.1' });
+    const appImageSha256 = 'ab'.repeat(32);
+    const report = await gate.writeReport({
+      linearVersion: '1.32.10',
+      linearElectronVersion: '35.0.0',
+      electronVersion: '35.0.1',
+      appImageSha256,
+    });
     assert.match(report, /linear-1\.32\.10-x64-/);
-    assert.equal(JSON.parse(readFileSync(report, 'utf8')).checks.length, 5);
+    const written = JSON.parse(readFileSync(report, 'utf8'));
+    assert.equal(written.checks.length, 5);
+    assert.equal(written.appImageSha256, appImageSha256);
+    assert.equal(written.tarballSha256, null);
     assert.equal(existsSync(`${path}.${process.pid}.tmp`), false);
     assert.equal(existsSync(`${report}.${process.pid}.tmp`), false);
   } finally {
