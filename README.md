@@ -53,7 +53,8 @@ Notifications, the unread badge and `linear://` links need the menu entry that
 `--integrate` adds. Without FUSE installed the AppImage still runs, but unpacks
 itself on every start; install `fuse3` to avoid that. On exit it waits until
 nothing it started from inside the mount is still running, including
-Chromium's crash reporter, and only then unmounts.
+Chromium's crash reporter, and only then unmounts. Restart launches this
+AppImage again; Linear would otherwise start the binary inside the mount.
 
 ## Linear links
 

@@ -9,6 +9,11 @@
 const path = require('node:path');
 const { app } = require('electron');
 const { startUpdateCheck } = require('./update-check.js');
+const { wrapAppImageRelaunch } = require('./relaunch.js');
+
+// Linear's restart calls app.relaunch() with no execPath. That would start
+// the binary inside the AppImage mount, which is gone once this process exits.
+wrapAppImageRelaunch(app);
 
 const ICON_PATH = path.join(__dirname, 'icon.png');
 
