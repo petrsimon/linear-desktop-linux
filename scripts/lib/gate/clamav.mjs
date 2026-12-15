@@ -1,7 +1,10 @@
 // ClamAV on the installer and, later, on the unpacked app plus the staged
 // build. freshclam's own database lives in the cache so the build does not
-// need root. The scan limits are not optional: ClamAV's defaults stopped a
-// real run after 107 MiB of a 621 MiB tree.
+// need root. The scan limits are not optional: the defaults stopped a real
+// run after 107 MiB, and the default 120s scan time aborted the installer.
+// Each target is its own clamscan, so one empty directory cannot hide behind
+// a neighbour that did get scanned. The late targets run together, up to
+// three at a time; a full tree took about twelve minutes single-threaded.
 
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,6 +14,7 @@ import { capture as captureCommand, log } from '../util.mjs';
 import { isEnoent, missingTool } from './tool.mjs';
 
 export const CLAMAV_DB_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+export const CLAMSCAN_CONCURRENCY = 3;
 
 export function defaultClamavDb(env = process.env, home = homedir()) {
   const base = env.XDG_CACHE_HOME || join(home, '.cache');
@@ -48,21 +52,35 @@ export async function newestDailyMtime(db) {
 export function parseClamscan(output) {
   const infected = [];
   let scannedFiles = null;
+  let infectedFiles = null;
   let limitsExceeded = false;
+  let contradictory = false;
   for (const line of output.split('\n')) {
     if (line.includes('Heuristics.Limits.Exceeded')) limitsExceeded = true;
     const match = /^(.*): (.*) FOUND\s*$/.exec(line);
     if (match) infected.push({ file: match[1], signature: match[2] });
     const scanned = /^Scanned files:\s*(\d+)\s*$/.exec(line.trim());
-    if (scanned) scannedFiles = Number(scanned[1]);
+    if (scanned) {
+      const value = Number(scanned[1]);
+      if (scannedFiles != null && scannedFiles !== value) contradictory = true;
+      scannedFiles = value;
+    }
+    const infectedCount = /^Infected files:\s*(\d+)\s*$/.exec(line.trim());
+    if (infectedCount) {
+      const value = Number(infectedCount[1]);
+      if (infectedFiles != null && infectedFiles !== value) contradictory = true;
+      infectedFiles = value;
+    }
   }
-  return { infected, scannedFiles, limitsExceeded };
+  if (infectedFiles != null && infectedFiles !== infected.length) contradictory = true;
+  return { infected, scannedFiles, infectedFiles, limitsExceeded, contradictory };
 }
 
 export function decideClamscan({ exitCode, output }) {
-  const { infected, scannedFiles, limitsExceeded } = parseClamscan(output);
+  const parsed = parseClamscan(output);
+  const { infected, scannedFiles, infectedFiles, limitsExceeded, contradictory } = parsed;
   const listed = infected.map((item) => `${item.file}: ${item.signature}`).join('\n');
-  const details = { infected, scannedFiles, limitsExceeded };
+  const details = { infected, scannedFiles, infectedFiles, limitsExceeded, contradictory };
   if (limitsExceeded) {
     return {
       status: 'fail',
@@ -73,8 +91,20 @@ export function decideClamscan({ exitCode, output }) {
   if (scannedFiles == null) {
     return { status: 'fail', summary: 'clamscan summary missing (no Scanned files count)', ...details };
   }
-  if (scannedFiles === 0) {
+  if (scannedFiles < 1) {
     return { status: 'fail', summary: 'clamscan scanned 0 files', ...details };
+  }
+  if (infectedFiles == null) {
+    return { status: 'fail', summary: 'clamscan summary missing (no Infected files count)', ...details };
+  }
+  // Exit 0 with a positive infection count, or a count that does not match
+  // the FOUND lines, means the summary cannot be trusted.
+  if (contradictory || (exitCode === 0 && infectedFiles > 0)) {
+    return {
+      status: 'fail',
+      summary: `clamscan summary is contradictory (exit ${exitCode}, Infected files: ${infectedFiles}, FOUND lines: ${infected.length})`,
+      ...details,
+    };
   }
   if (exitCode === 0 && infected.length === 0) {
     return { status: 'pass', summary: `no infections (${scannedFiles} files)`, ...details };
@@ -129,33 +159,63 @@ export async function checkClamav({ db, targets, now = () => Date.now(), update 
     }
   }
 
-  log(`clamav: scanning ${targets.join(', ')}`);
-  let result;
+  const args = [
+    `--database=${db}`,
+    '-r',
+    '--alert-exceeds-max=yes',
+    '--max-filesize=1000M',
+    '--max-scansize=4000M',
+    '--max-scantime=1800000',
+  ];
+  let scans;
   try {
-    result = await capture('clamscan', [
-      `--database=${db}`,
-      '-r',
-      '--alert-exceeds-max=yes',
-      '--max-filesize=1000M',
-      '--max-scansize=4000M',
-      ...targets,
-    ]);
+    scans = await mapLimit(targets, CLAMSCAN_CONCURRENCY, async (target) => {
+      log(`clamav: scanning ${target}`);
+      const result = await capture('clamscan', [...args, target]);
+      const decision = decideClamscan({ exitCode: result.code, output: `${result.stdout}\n${result.stderr}` });
+      return {
+        target,
+        exitCode: result.code,
+        status: decision.status,
+        summary: decision.summary,
+        infected: decision.infected,
+        scannedFiles: decision.scannedFiles,
+        infectedFiles: decision.infectedFiles,
+        limitsExceeded: decision.limitsExceeded,
+      };
+    });
   } catch (error) {
     if (isEnoent(error)) return missingTool('clamav', 'clamscan');
     throw error;
   }
-  const decision = decideClamscan({ exitCode: result.code, output: `${result.stdout}\n${result.stderr}` });
-  const status = database ? worse(database.status, decision.status) : decision.status;
-  const summary = [database?.summary, decision.summary].filter(Boolean).join('\n');
+  let status = database ? database.status : 'pass';
+  for (const scan of scans) status = worse(status, scan.status);
+  const summary = [database?.summary, ...scans.map((scan) => `${scan.target}: ${scan.summary}`)].filter(Boolean).join('\n');
   return {
     id: 'clamav',
     status,
     summary,
     details: {
       ...(database ? { database: database.details } : {}),
-      scans: [{ targets, exitCode: result.code, infected: decision.infected }],
+      scans,
     },
   };
+}
+
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  async function worker() {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]);
+    }
+  }
+  const workers = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  return results;
 }
 
 function worse(a, b) {

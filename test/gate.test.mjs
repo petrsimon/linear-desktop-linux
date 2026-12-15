@@ -56,7 +56,7 @@ function fakeTools({ clamscan } = {}) {
     if (cmd === 'freshclam') return { code: 0, stdout: '', stderr: '' };
     if (cmd === 'clamscan') {
       scans += 1;
-      return clamscan ? clamscan(scans) : { code: 0, stdout: 'Scanned files: 3\n', stderr: '' };
+      return clamscan ? clamscan(scans) : { code: 0, stdout: 'Scanned files: 3\nInfected files: 0\n', stderr: '' };
     }
     if (cmd === 'trivy') {
       return { code: 0, stdout: '{"Results":[{"Target":"pnpm-lock.yaml","Type":"pnpm","Vulnerabilities":null}]}', stderr: '' };
@@ -222,8 +222,8 @@ test('an infection on the second scan fails and keeps both scan records', async 
   const dir = mkdtempSync(join(tmpdir(), 'linear-gate-'));
   const { capture } = fakeTools({
     clamscan: (n) => (n === 1
-      ? { code: 0, stdout: 'Scanned files: 1\n', stderr: '' }
-      : { code: 1, stdout: '/stage/evil.exe: Eicar-Test-Signature FOUND\nScanned files: 2\n', stderr: '' }),
+      ? { code: 0, stdout: 'Scanned files: 1\nInfected files: 0\n', stderr: '' }
+      : { code: 1, stdout: '/stage/evil.exe: Eicar-Test-Signature FOUND\nScanned files: 2\nInfected files: 1\n', stderr: '' }),
   });
   try {
     const gate = createGate({ cache: dir, arch: 'x64', root: dir, clamavDb: join(dir, 'clam'), capture, skip: new Set(['authenticode']) });

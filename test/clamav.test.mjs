@@ -67,9 +67,14 @@ test('clamscan: exit 0 is clean, infections and other exits fail', () => {
   assert.equal(infected.infected.length, 2);
   // A FOUND line is a failure even when the exit status says clean.
   assert.equal(decideClamscan({ exitCode: 0, output }).status, 'fail');
-  assert.match(decideClamscan({ exitCode: 2, output: 'ERROR\nScanned files: 1\n' }).summary, /exit 2/);
+  assert.match(decideClamscan({ exitCode: 2, output: 'ERROR\nScanned files: 1\nInfected files: 0\n' }).summary, /exit 2/);
   assert.match(decideClamscan({ exitCode: 0, output: 'OK\n' }).summary, /summary missing/);
-  assert.match(decideClamscan({ exitCode: 0, output: 'Scanned files: 0\n' }).summary, /scanned 0 files/);
+  assert.match(decideClamscan({ exitCode: 0, output: 'Scanned files: 0\nInfected files: 0\n' }).summary, /scanned 0 files/);
+  assert.match(decideClamscan({ exitCode: 0, output: 'Scanned files: 3\n' }).summary, /Infected files/);
+  assert.match(
+    decideClamscan({ exitCode: 0, output: 'Scanned files: 3\nInfected files: 2\n' }).summary,
+    /contradictory/,
+  );
   const limited = decideClamscan({
     exitCode: 2,
     output: '/big.exe: Heuristics.Limits.Exceeded.MaxFileSize FOUND\nScanned files: 1\n',
@@ -111,7 +116,7 @@ test('a young database is a warning when freshclam cannot update, and an old one
       capture: async (cmd) => {
         if (cmd === 'freshclam') return { code: 11, stdout: '', stderr: 'mirror down' };
         scanned = true;
-        return { code: 0, stdout: 'Scanned files: 4\n', stderr: '' };
+        return { code: 0, stdout: 'Scanned files: 4\nInfected files: 0\n', stderr: '' };
       },
     });
     assert.equal(young.status, 'warn');
@@ -141,25 +146,41 @@ test('a young database is a warning when freshclam cannot update, and an old one
   }
 });
 
-test('the scan raises the default size limits', async () => {
+test('each target is scanned on its own, with the raised limits', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'linear-clam-'));
-  let args;
+  const calls = [];
+  let active = 0;
+  let maxActive = 0;
+  const clean = { code: 0, stdout: 'Scanned files: 2\nInfected files: 0\n', stderr: '' };
   try {
     const result = await checkClamav({
       db: dir,
-      targets: ['/installer.exe', '/staged'],
+      targets: ['/unpatched', '/staged', '/app.AppImage'],
       capture: async (cmd, commandArgs) => {
         if (cmd === 'freshclam') return { code: 0, stdout: '', stderr: '' };
-        args = commandArgs;
-        return { code: 0, stdout: 'Scanned files: 2\n', stderr: '' };
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => { setImmediate(resolve); });
+        active -= 1;
+        calls.push(commandArgs);
+        return commandArgs.at(-1) === '/staged'
+          ? { code: 0, stdout: 'Scanned files: 0\nInfected files: 0\n', stderr: '' }
+          : clean;
       },
     });
-    assert.equal(result.status, 'pass');
-    assert.ok(args.includes('--max-filesize=1000M'));
-    assert.ok(args.includes('--max-scansize=4000M'));
-    assert.ok(args.includes('--alert-exceeds-max=yes'));
-    assert.equal(args.includes('--infected'), false);
-    assert.deepEqual(args.slice(-2), ['/installer.exe', '/staged']);
+    assert.equal(result.status, 'fail');
+    assert.match(result.summary, /\/staged: clamscan scanned 0 files/);
+    assert.equal(result.details.scans.length, 3);
+    assert.deepEqual(result.details.scans.map((scan) => scan.target), ['/unpatched', '/staged', '/app.AppImage']);
+    assert.equal(maxActive, 3);
+    for (const args of calls) {
+      assert.ok(args.includes('--max-filesize=1000M'));
+      assert.ok(args.includes('--max-scansize=4000M'));
+      assert.ok(args.includes('--max-scantime=1800000'));
+      assert.ok(args.includes('--alert-exceeds-max=yes'));
+      assert.equal(args.includes('--infected'), false);
+      assert.equal(args.filter((arg) => arg.startsWith('/')).length, 1);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
