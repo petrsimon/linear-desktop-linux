@@ -2,7 +2,7 @@
 // is held in memory until the build has swapped the staging directory into
 // place; a failed check must not move the recorded "last good" inventory.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { BuildError, log } from '../util.mjs';
 import { checkAuthenticode } from './authenticode.mjs';
@@ -48,6 +48,32 @@ function skipped(id) {
   return { id, status: 'skipped', summary: 'skipped (--skip-check)', details: { skipped: true } };
 }
 
+function isStringMap(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.values(value).every((item) => typeof item === 'string');
+}
+
+// A missing file is a first run. null, a non-object, or a document without
+// the inventory arrays and maps is a corrupt baseline and must not be
+// replaced by treating this build as the first one.
+export function validBaseline(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (!Array.isArray(value.files) || !Array.isArray(value.nativeBinaries) || !Array.isArray(value.hosts)) return false;
+  return isStringMap(value.dependencies) && isStringMap(value.optionalDependencies);
+}
+
+async function writeAtomic(path, contents) {
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    await writeFile(tmp, contents);
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+}
+
 function logResult(result) {
   const [first, ...rest] = result.summary.split('\n');
   log(`scan ${result.id}: ${result.status} — ${first}`);
@@ -79,11 +105,16 @@ export function createGate({
   async function previousBaseline() {
     if (previousLoaded) return previous;
     previousLoaded = true;
+    const path = baselinePath(cache, arch);
     try {
-      previous = JSON.parse(await readFile(baselinePath(cache, arch), 'utf8'));
+      previous = JSON.parse(await readFile(path, 'utf8'));
     } catch (error) {
       if (error.code !== 'ENOENT') throw new BuildError(`Could not read the inventory baseline: ${error.message}`);
       previous = null;
+      return previous;
+    }
+    if (!validBaseline(previous)) {
+      throw new BuildError(`inventory baseline ${path} is not a baseline this build can trust`);
     }
     return previous;
   }
@@ -153,15 +184,17 @@ export function createGate({
     // Called only after the staging directory has been swapped into dist.
     async commitBaseline() {
       if (!pendingBaseline) return null;
+      if (results.some((result) => result.status === 'skipped')) {
+        log('inventory baseline was not recorded because a check was skipped');
+        return null;
+      }
       const path = baselinePath(cache, arch);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(pendingBaseline, null, 2)}\n`);
+      await writeAtomic(path, `${JSON.stringify(pendingBaseline, null, 2)}\n`);
       return path;
     },
     async writeReport(info) {
       const name = reportFileName(info.linearVersion ?? 'unknown', arch, generatedAt);
       const path = join(cache, 'reports', name);
-      await mkdir(dirname(path), { recursive: true });
       const report = {
         generatedAt: generatedAt.toISOString(),
         linearVersion: info.linearVersion ?? null,
@@ -171,7 +204,7 @@ export function createGate({
         acceptReview,
         checks: results,
       };
-      await writeFile(path, `${JSON.stringify(report, null, 2)}\n`);
+      await writeAtomic(path, `${JSON.stringify(report, null, 2)}\n`);
       return path;
     },
   };

@@ -155,7 +155,8 @@ Needs `osslsigncode`, ClamAV (`freshclam` and `clamscan`) and `trivy` on `PATH`.
 The report is `<cache>/reports/linear-<version>-<arch>-<time>.json`.
 `BUILD-INFO.json` lists one status per check. The baseline is
 `<cache>/baselines/linear-<arch>.json`, and it is written only after the
-build has succeeded. It includes the Authenticode certificate serial.
+build has succeeded with no skipped check. A file that is present but not a
+baseline fails the build. It includes the Authenticode certificate serial.
 
 `scripts/update.sh` updates an AppImage installed from this checkout. It
 refuses a dirty tree unless `--allow-dirty` is set, fetches `upstream` and

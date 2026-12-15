@@ -112,6 +112,8 @@ test('a clean gate keeps the signer serial and writes the baseline only after co
     const report = await gate.writeReport({ linearVersion: '1.32.10', linearElectronVersion: '35.0.0', electronVersion: '35.0.1' });
     assert.match(report, /linear-1\.32\.10-x64-/);
     assert.equal(JSON.parse(readFileSync(report, 'utf8')).checks.length, 5);
+    assert.equal(existsSync(`${path}.${process.pid}.tmp`), false);
+    assert.equal(existsSync(`${report}.${process.pid}.tmp`), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -122,7 +124,7 @@ test('a new host fails the gate and leaves the previous baseline in place', asyn
   const tree = join(dir, 'tree');
   writeTree(tree);
   try {
-    const first = createGate({ cache: dir, arch: 'x64', root: dir, skip: new Set(['authenticode', 'clamav', 'electron-eol', 'vulns']) });
+    const first = createGate({ cache: dir, arch: 'x64', root: dir });
     await first.inventory(tree, { linearVersion: '1.0.0' });
     await first.commitBaseline();
 
@@ -140,12 +142,49 @@ test('a new host fails the gate and leaves the previous baseline in place', asyn
       acceptReview: true,
       skip: new Set(['authenticode', 'clamav', 'electron-eol', 'vulns']),
     });
+    await accepted.authenticode('setup.exe');
+    await accepted.clamav(['setup.exe']);
+    await accepted.electronEol('35.0.0');
+    await accepted.vulns({});
     await accepted.inventory(tree, { linearVersion: '1.0.1' });
     assert.equal(accepted.summary().inventory, 'review');
-    await accepted.commitBaseline();
-    assert.ok(JSON.parse(readFileSync(baselinePath(dir, 'x64'), 'utf8')).hosts.includes('evil.example'));
+    assert.equal(await accepted.commitBaseline(), null);
+    assert.deepEqual(JSON.parse(readFileSync(baselinePath(dir, 'x64'), 'utf8')).hosts, ['api.linear.app', 'linear.app']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a skipped check is not recorded as the baseline', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'linear-gate-'));
+  const tree = join(dir, 'tree');
+  writeTree(tree);
+  try {
+    const gate = createGate({ cache: dir, arch: 'x64', root: dir, skip: new Set(['vulns']) });
+    await gate.inventory(tree, { linearVersion: '1.0.0' });
+    await gate.vulns({});
+    assert.equal(gate.summary().vulns, 'skipped');
+    assert.equal(await gate.commitBaseline(), null);
+    assert.equal(existsSync(baselinePath(dir, 'x64')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a malformed baseline is not treated as a first run', async () => {
+  for (const body of ['null', '{}', '{"files":null,"nativeBinaries":[],"hosts":[],"dependencies":{},"optionalDependencies":{}}', '[]']) {
+    const dir = mkdtempSync(join(tmpdir(), 'linear-gate-'));
+    const tree = join(dir, 'tree');
+    writeTree(tree);
+    mkdirSync(join(dir, 'baselines'), { recursive: true });
+    writeFileSync(baselinePath(dir, 'x64'), body);
+    try {
+      const gate = createGate({ cache: dir, arch: 'x64', root: dir });
+      await assert.rejects(() => gate.inventory(tree, { linearVersion: '1.0.0' }), /not a baseline this build can trust/);
+      assert.equal(existsSync(baselinePath(dir, 'x64')), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -153,7 +192,14 @@ test('a stored certificate serial that no longer matches warns', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'linear-gate-'));
   mkdirSync(join(dir, 'baselines'));
   writeFileSync(join(dir, 'ca.crt'), 'ca');
-  writeFileSync(baselinePath(dir, 'x64'), `${JSON.stringify({ authenticodeSerial: 'OLDSERIAL' })}\n`);
+  writeFileSync(baselinePath(dir, 'x64'), `${JSON.stringify({
+    authenticodeSerial: 'OLDSERIAL',
+    files: [],
+    nativeBinaries: [],
+    hosts: [],
+    dependencies: {},
+    optionalDependencies: {},
+  })}\n`);
   const { capture } = fakeTools();
   try {
     const gate = createGate({
