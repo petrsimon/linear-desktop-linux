@@ -215,10 +215,13 @@ What the patches change on Linux (macOS and Windows code is untouched):
 - **Unread badge**: the Unity LauncherEntry API, which KDE Plasma, Dash-to-Dock
   and Ubuntu Dock show, and a dot on the tray icon where that signal isn't
   drawn (`src/app/badge.js`, `src/app/tray.js`).
-- **Window lifecycle**: closing the last window hides it, using Linear's
-  macOS close behaviour, and launching Linear again focuses that window. Quit
-  in the tray menu exits; the next launch restores the window.
-  `LINEAR_NO_TRAY=1` or `--no-tray` quits when the window closes
+- **Window lifecycle**: closing the last window hides it when a StatusNotifier
+  host is running (`org.kde.StatusNotifierWatcher`), using Linear's macOS close
+  behaviour, and launching Linear again focuses that window. The tray icon is
+  still shown without a host, but closing then quits, because nothing could
+  bring the window back. If `busctl`, `gdbus` and `dbus-send` are all missing,
+  closing still hides. Quit in the tray menu exits; the next launch restores
+  the window. `LINEAR_NO_TRAY=1` or `--no-tray` quits when the window closes
   (`src/app/tray.js`). The AppImage stays mounted until
   `chrome_crashpad_handler` has exited, so that helper is not left running
   from a filesystem that has gone away.

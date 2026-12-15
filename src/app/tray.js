@@ -10,15 +10,21 @@
 //
 // Close and relaunch stay in Linear's handlers. The build patches them to
 // call hidesOnClose() and showExisting(): the last window takes Linear's
-// macOS hide path, and a second launch focuses the window that is already
-// open. Quit (tray menu, Ctrl+Q, File → Quit) is app.quit(), which Linear
+// macOS hide path when a StatusNotifier host is running, and a second launch
+// focuses the window that is already open. The icon is shown either way.
+// Without a host (stock GNOME, no AppIndicator extension) a click has
+// nowhere to land, so closing the last window quits instead of hiding.
+// Quit (tray menu, Ctrl+Q, File → Quit) is app.quit(), which Linear
 // already handles. LINEAR_NO_TRAY=1 or --no-tray installs nothing, so
 // hidesOnClose() stays false and the last window quits as on Windows.
 //
 // bootstrap.js and the patched main process both require this file. Node
 // caches the resolved path inside app.asar, so they share this state.
 
+const { spawnSync } = require('node:child_process');
 const { onChange } = require('./badge.js');
+
+const WATCHER = 'org.kde.StatusNotifierWatcher';
 
 const TRAY_PX = 22;
 // #eb5757. toBitmap/createFromBitmap are BGRA; alpha 255 so a premultiplied
@@ -29,14 +35,94 @@ const DOT_R = 0xeb;
 const DOT_A = 0xff;
 
 let cachedIcons;
-// False until install() has created the tray. Safe to call before that:
-// Linear's close handler can run only after ready, but a require during
-// startup must not claim the tray is on.
-let trayInstalled = false;
+// False until install() has created the tray and a host can show it again.
+// Safe to call before that: Linear's close handler can run only after ready,
+// but a require during startup must not claim the tray is on.
+let closeHides = false;
 let showExistingImpl = () => false;
 
 function hidesOnClose() {
-  return trayInstalled;
+  return closeHides;
+}
+
+// busctl --user status NAME. Exit 0 and a PID means the name has an owner.
+// "Failed to get credentials" is what busctl prints when it does not.
+function parseBusctlStatus(stdout, stderr, status) {
+  if (status === 0 && /(^|\n)PID=/.test(String(stdout ?? ''))) return true;
+  const text = `${stderr ?? ''}\n${stdout ?? ''}`;
+  if (status && /Failed to get credentials/.test(text)) return false;
+  return null;
+}
+
+// gdbus prints "(true,)" / "(false,)". dbus-send prints "boolean true".
+function parseNameHasOwner(stdout) {
+  const text = String(stdout ?? '');
+  const wrapped = text.match(/\(\s*(true|false)\s*,\s*\)/);
+  if (wrapped) return wrapped[1] === 'true';
+  const flag = text.match(/\bboolean\s+(true|false)\b/);
+  if (flag) return flag[1] === 'true';
+  return null;
+}
+
+function runTool(command, args) {
+  const result = spawnSync(command, args, { encoding: 'utf8', timeout: 2000 });
+  if (result.error && result.error.code === 'ENOENT') return null;
+  return result;
+}
+
+// true or false when a tool answers. null when busctl, gdbus and dbus-send
+// are all missing: the caller keeps hiding, because we could not check.
+// An answer we cannot parse falls through to the next tool.
+function statusNotifierHost(run = runTool) {
+  let sawTool = false;
+  const busctl = run('busctl', ['--user', 'status', WATCHER]);
+  if (busctl) {
+    sawTool = true;
+    const parsed = parseBusctlStatus(busctl.stdout, busctl.stderr, busctl.status);
+    if (parsed !== null) return parsed;
+  }
+  const gdbus = run('gdbus', [
+    'call',
+    '--session',
+    '--dest',
+    'org.freedesktop.DBus',
+    '--object-path',
+    '/org/freedesktop/DBus',
+    '--method',
+    'org.freedesktop.DBus.NameHasOwner',
+    WATCHER,
+  ]);
+  if (gdbus) {
+    sawTool = true;
+    const parsed = parseNameHasOwner(gdbus.stdout);
+    if (parsed !== null) return parsed;
+  }
+  const sent = run('dbus-send', [
+    '--session',
+    '--print-reply',
+    '--dest=org.freedesktop.DBus',
+    '/org/freedesktop/DBus',
+    'org.freedesktop.DBus.NameHasOwner',
+    `string:${WATCHER}`,
+  ]);
+  if (sent) {
+    sawTool = true;
+    const parsed = parseNameHasOwner(sent.stdout);
+    if (parsed !== null) return parsed;
+  }
+  return sawTool ? false : null;
+}
+
+function hideOnCloseDecision(host) {
+  if (host === null) {
+    console.warn('linux tray: busctl, gdbus and dbus-send are missing; hiding on close anyway');
+    return true;
+  }
+  if (!host) {
+    console.warn('linux tray: no StatusNotifier host; closing the last window quits');
+    return false;
+  }
+  return true;
 }
 
 function showExisting() {
@@ -146,7 +232,7 @@ function loadIcons(nativeImage, iconPath) {
   return cachedIcons;
 }
 
-function install(iconPath, electron) {
+function install(iconPath, electron, options = {}) {
   if (process.platform !== 'linux') return;
   // Opt-out is decided before loading Electron so a disabled tray never
   // touches it. hasSwitch is only needed when the env and argv are quiet.
@@ -224,8 +310,9 @@ function install(iconPath, electron) {
     show(win);
     return true;
   };
-  trayInstalled = true;
   render();
+  const probe = options.hostProbe ?? statusNotifierHost;
+  closeHides = hideOnCloseDecision(probe());
 }
 
 module.exports = {
@@ -239,4 +326,7 @@ module.exports = {
   showExisting,
   trayDisabled,
   isMarkerBadge,
+  parseBusctlStatus,
+  parseNameHasOwner,
+  statusNotifierHost,
 };

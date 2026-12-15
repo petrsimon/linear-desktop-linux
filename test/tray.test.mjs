@@ -14,6 +14,9 @@ const {
   install,
   trayDisabled,
   isMarkerBadge,
+  parseBusctlStatus,
+  parseNameHasOwner,
+  statusNotifierHost,
 } = require('../src/app/tray.js');
 
 const ACCENT = [0x57, 0x57, 0xeb, 0xff]; // #eb5757, BGRA
@@ -135,19 +138,22 @@ test('hidesOnClose is false until the tray is installed', () => {
     toBitmap: () => pixels,
   };
   const windows = [];
+  let painted = 0;
   install('/icon.png', {
     app: { commandLine: { hasSwitch: () => false }, on() {}, quit() {} },
     BrowserWindow: { getAllWindows: () => windows },
     Menu: { buildFromTemplate: (template) => template },
     Tray: class {
-      setImage() {}
+      setImage() {
+        painted++;
+      }
       setToolTip() {}
       setTitle() {}
       setContextMenu() {}
       on() {}
     },
     nativeImage: { createFromPath: () => image, createFromBitmap: () => image },
-  });
+  }, { hostProbe: () => true });
   assert.equal(hidesOnClose(), true);
   assert.equal(showExisting(), false);
   const win = {
@@ -170,6 +176,119 @@ test('hidesOnClose is false until the tray is installed', () => {
   assert.equal(showExisting(), true);
   assert.equal(win.shown, true);
   assert.equal(win.focused, true);
+
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    painted = 0;
+    install('/icon.png', electronFor(windows, image, class {
+      setImage() {
+        painted++;
+      }
+      setToolTip() {}
+      setTitle() {}
+      setContextMenu() {}
+      on() {}
+    }), { hostProbe: () => false });
+    assert.equal(hidesOnClose(), false);
+    assert.ok(painted > 0, 'the icon is shown even when closing will quit');
+    assert.match(warnings.at(-1), /no StatusNotifier host/);
+
+    warnings.length = 0;
+    install('/icon.png', electronFor(windows, image, class {
+      setImage() {}
+      setToolTip() {}
+      setTitle() {}
+      setContextMenu() {}
+      on() {}
+    }), { hostProbe: () => null });
+    assert.equal(hidesOnClose(), true);
+    assert.match(warnings.at(-1), /busctl, gdbus and dbus-send are missing/);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+function electronFor(windows, image, Tray) {
+  return {
+    app: { commandLine: { hasSwitch: () => false }, on() {}, quit() {} },
+    BrowserWindow: { getAllWindows: () => windows },
+    Menu: { buildFromTemplate: (template) => template },
+    Tray,
+    nativeImage: { createFromPath: () => image, createFromBitmap: () => image },
+  };
+}
+
+test('StatusNotifier probe parses busctl, gdbus and dbus-send', () => {
+  const owned = `PID=3566728
+Comm=quickshell
+UniqueName=:1.4523
+`;
+  assert.equal(parseBusctlStatus(owned, '', 0), true);
+  assert.equal(parseBusctlStatus('', 'Failed to get credentials: No such device or address\n', 1), false);
+  assert.equal(parseBusctlStatus('', 'Failed to connect to bus: No such file or directory\n', 1), null);
+
+  assert.equal(parseNameHasOwner('(true,)'), true);
+  assert.equal(parseNameHasOwner('(false,)'), false);
+  assert.equal(
+    parseNameHasOwner('method return time=1 sender=org.freedesktop.DBus -> destination=:1.2\n   boolean true\n'),
+    true,
+  );
+  assert.equal(
+    parseNameHasOwner('method return time=1 sender=org.freedesktop.DBus -> destination=:1.2\n   boolean false\n'),
+    false,
+  );
+  assert.equal(parseNameHasOwner(''), null);
+
+  const calls = [];
+  const run = (command) => {
+    calls.push(command);
+    if (command === 'busctl') return { stdout: owned, stderr: '', status: 0 };
+    throw new Error(`should not run ${command}`);
+  };
+  assert.equal(statusNotifierHost(run), true);
+  assert.deepEqual(calls, ['busctl']);
+
+  calls.length = 0;
+  assert.equal(
+    statusNotifierHost((command) => {
+      calls.push(command);
+      if (command === 'busctl') return null;
+      if (command === 'gdbus') return { stdout: '(false,)\n', stderr: '', status: 0 };
+      throw new Error(`should not run ${command}`);
+    }),
+    false,
+  );
+  assert.deepEqual(calls, ['busctl', 'gdbus']);
+
+  calls.length = 0;
+  assert.equal(
+    statusNotifierHost((command) => {
+      calls.push(command);
+      if (command === 'busctl') return { stdout: '', stderr: 'Failed to connect to bus: No such file or directory\n', status: 1 };
+      if (command === 'gdbus') return null;
+      if (command === 'dbus-send') {
+        return {
+          stdout: 'method return time=1 sender=org.freedesktop.DBus -> destination=:1.2\n   boolean true\n',
+          stderr: '',
+          status: 0,
+        };
+      }
+      return null;
+    }),
+    true,
+  );
+  assert.deepEqual(calls, ['busctl', 'gdbus', 'dbus-send']);
+
+  assert.equal(statusNotifierHost(() => null), null);
+  assert.equal(
+    statusNotifierHost((command) => {
+      if (command === 'dbus-send') return { stdout: 'not a reply', stderr: '', status: 0 };
+      return { stdout: '', stderr: 'Failed to connect to bus\n', status: 1 };
+    }),
+    false,
+  );
 });
 
 test('tray opt-out is the env var or the switch', () => {
