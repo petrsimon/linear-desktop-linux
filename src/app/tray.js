@@ -125,8 +125,8 @@ function hideOnCloseDecision(host) {
   return true;
 }
 
-function showExisting() {
-  return showExistingImpl();
+function showExisting(win) {
+  return showExistingImpl(win);
 }
 
 function trayDisabled({ env = {}, argv = [], hasSwitch = () => false } = {}) {
@@ -252,11 +252,18 @@ function install(iconPath, electron, options = {}) {
     if (win && !win.isDestroyed()) lastFocused = win;
   };
 
+  // Auth popups are created with parent:. A tray click or a relaunch should
+  // land on a top-level window, not the popup that happens to be focused.
+  const topLevel = (win) => {
+    if (!win || win.isDestroyed()) return false;
+    return !(typeof win.getParentWindow === 'function' && win.getParentWindow());
+  };
+
   const preferred = () => {
-    const wins = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+    const wins = BrowserWindow.getAllWindows().filter(topLevel);
     const focused = wins.find((w) => w.isFocused());
     if (focused) return focused;
-    if (lastFocused && !lastFocused.isDestroyed()) return lastFocused;
+    if (topLevel(lastFocused)) return lastFocused;
     return wins.find((w) => w.isVisible()) ?? wins[0] ?? null;
   };
 
@@ -302,10 +309,11 @@ function install(iconPath, electron, options = {}) {
 
   app.on('browser-window-focus', (_event, win) => remember(win));
 
-  // Linear's second-instance patch calls this. False when every window is
-  // gone, so Linear opens one.
-  showExistingImpl = () => {
-    const win = preferred();
+  // Linear's second-instance patch passes getLastActiveWindow(). Show that
+  // window when it is still alive; otherwise the preference order above.
+  // False when nothing is left, so Linear opens one.
+  showExistingImpl = (given) => {
+    const win = given && !given.isDestroyed() ? given : preferred();
     if (!win) return false;
     show(win);
     return true;

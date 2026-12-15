@@ -66,13 +66,14 @@ export const MAIN_PATCHES = [
   },
   {
     // Relaunch with no deeplink falls through to openNewWindow even when a
-    // window already exists. showExisting focuses that window and returns
-    // true; with no window it returns false and Linear opens one.
+    // window already exists. Pass Linear's last active window; showExisting
+    // focuses it and returns true. With no window it returns false and
+    // Linear opens one.
     id: 'second-instance-shows-window-linux',
     description: 'Relaunching Linear focuses the existing window',
     before: 'else {{n}}||this.application.openNewWindow()}))',
     after:
-      'else {{n}}||(process.platform===`linux`&&require("../../linux/tray.js").showExisting())||this.application.openNewWindow()}))',
+      'else {{n}}||(process.platform===`linux`&&require("../../linux/tray.js").showExisting(this.application.getLastActiveWindow()))||this.application.openNewWindow()}))',
   },
 ];
 

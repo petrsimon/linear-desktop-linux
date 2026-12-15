@@ -208,6 +208,56 @@ test('hidesOnClose is false until the tray is installed', () => {
   } finally {
     console.warn = warn;
   }
+
+  const popup = {
+    shown: false,
+    focused: false,
+    isDestroyed: () => false,
+    isFocused: () => true,
+    isVisible: () => true,
+    isMinimized: () => false,
+    getParentWindow: () => win,
+    show() {
+      this.shown = true;
+    },
+    focus() {
+      this.focused = true;
+    },
+    restore() {},
+    hide() {},
+  };
+  windows.unshift(popup);
+  win.shown = false;
+  win.focused = false;
+  assert.equal(showExisting(), true);
+  assert.equal(win.shown, true, 'a parented popup is not the window a relaunch shows');
+  assert.equal(popup.shown, false);
+
+  const given = {
+    shown: false,
+    focused: false,
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    show() {
+      this.shown = true;
+    },
+    focus() {
+      this.focused = true;
+    },
+    restore() {},
+  };
+  assert.equal(showExisting(given), true);
+  assert.equal(given.shown, true);
+  assert.equal(given.focused, true);
+
+  popup.shown = false;
+  assert.equal(showExisting(popup), true);
+  assert.equal(popup.shown, true, 'an explicit live window is shown even if it has a parent');
+
+  given.isDestroyed = () => true;
+  win.shown = false;
+  assert.equal(showExisting(given), true);
+  assert.equal(win.shown, true);
 });
 
 function electronFor(windows, image, Tray) {

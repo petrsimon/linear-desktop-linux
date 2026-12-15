@@ -85,7 +85,14 @@ test('patched code is unchanged on macOS and Windows', () => {
 
 test('linux tray hides the last window and relaunch focuses the existing one', () => {
   const { source } = applyPatches(FIXTURE);
-  const hiding = { hidesOnClose: () => true, showExisting: () => true };
+  let passed;
+  const hiding = {
+    hidesOnClose: () => true,
+    showExisting: (win) => {
+      passed = win;
+      return !!win;
+    },
+  };
   const m = load(source, 'linux', { '../../linux/tray.js': hiding });
   const win = { isFullScreen: () => false, hidden: false, hide() { this.hidden = true } };
   const event = { prevented: false, preventDefault() { this.prevented = true } };
@@ -136,11 +143,23 @@ test('linux tray hides the last window and relaunch focuses the existing one', (
   );
 
   let opened = 0;
-  const host = { window: { show() {} }, application: { openNewWindow() { opened++ } } };
+  const last = { id: 'last' };
+  const host = {
+    window: { show() {} },
+    application: {
+      getLastActiveWindow: () => last,
+      openNewWindow() {
+        opened++;
+      },
+    },
+  };
   assert.equal(m.onSecond.call(host, 'linear://issue/ABC-1'), 'shown');
   assert.equal(opened, 0);
-  // No deeplink: showExisting() is true, so a second window is not opened.
+  assert.equal(passed, undefined);
+  // No deeplink: showExisting gets Linear's last active window, so a second
+  // window is not opened.
   m.onSecond.call({ window: null, application: host.application }, null);
+  assert.equal(passed, last);
   assert.equal(opened, 0);
   quitting.onSecond.call({ window: null, application: host.application }, null);
   assert.equal(opened, 1);
