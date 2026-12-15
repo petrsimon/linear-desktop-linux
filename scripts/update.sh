@@ -130,14 +130,22 @@ process.stdin.on("end", () => {
   let report;
   try { report = JSON.parse(fs.readFileSync(reportPath, "utf8")); }
   catch (error) { console.error("could not read the scan report: " + error.message); process.exit(1); }
+  if (!Array.isArray(report.checks)) { console.error("scan report has no checks"); process.exit(1); }
   const status = new Map();
-  for (const check of report.checks || []) status.set(check.id, check.status);
-  const allowReview = process.argv[1] === "accept";
+  for (const check of report.checks) {
+    if (!check || typeof check.id !== "string" || typeof check.status !== "string") {
+      console.error("scan report has a malformed check");
+      process.exit(1);
+    }
+    if (status.has(check.id)) { console.error("duplicate check " + check.id); process.exit(1); }
+    status.set(check.id, check.status);
+  }
+  const allowed = new Set(["pass", "warn"]);
+  if (process.argv[1] === "accept") allowed.add("review");
   for (const id of required) {
+    if (!status.has(id)) { console.error("scan report is missing " + id); process.exit(1); }
     const value = status.get(id);
-    if (!value) { console.error("scan report is missing " + id); process.exit(1); }
-    if (value === "fail" || value === "skipped") { console.error(id + " is " + value); process.exit(1); }
-    if (value === "review" && !allowReview) { console.error(id + " needs review"); process.exit(1); }
+    if (!allowed.has(value)) { console.error(id + " is " + value); process.exit(1); }
   }
   if (typeof report.appImageSha256 !== "string" || !/^[0-9a-f]{64}$/.test(report.appImageSha256)) {
     console.error("scan report has no AppImage sha256");
