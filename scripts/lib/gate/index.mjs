@@ -64,9 +64,10 @@ export function createGate({
   electronPatch = 'exact',
   root,
   now = () => Date.now(),
-  // Tests pass these instead of the real commands and the endoflife.date request.
+  // Tests pass these instead of the real commands, endoflife.date and OSV.
   capture,
   fetchText,
+  postJson,
 } = {}) {
   const results = [];
   const generatedAt = new Date();
@@ -140,11 +141,11 @@ export function createGate({
       pendingBaseline = baselineDocument({ arch, linearVersion, authenticodeSerial: serial, inventory: current });
       return store(decideInventory(diff, { acceptReview }));
     },
-    async vulns({ nodePty } = {}) {
+    async vulns({ electronVersion, nodePtyVersion } = {}) {
       if (skip.has('vulns')) return store(skipped('vulns'));
-      const targets = [root];
-      if (nodePty) targets.push(nodePty);
-      return store(await checkVulns({ targets, capture }));
+      const packages = [{ name: 'electron', version: electronVersion }];
+      if (nodePtyVersion) packages.push({ name: 'node-pty', version: nodePtyVersion });
+      return store(await checkVulns({ lockfile: join(root, 'pnpm-lock.yaml'), packages, capture, postJson }));
     },
     summary() {
       return scanSummary(results);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkVulns, decideTrivy } from '../scripts/lib/gate/vulns.mjs';
+import { checkVulns, classifyOsvVuln, decideOsv, decideTrivy, parseOsv } from '../scripts/lib/gate/vulns.mjs';
 
 const finding = {
   VulnerabilityID: 'CVE-2026-1',
@@ -10,35 +10,74 @@ const finding = {
   FixedVersion: '1.0.1',
 };
 
-test('trivy JSON is a failure when it lists a vulnerability, whatever the exit code', () => {
-  const doc = { Results: [{ Target: 'pnpm-lock.yaml', Vulnerabilities: [finding] }] };
-  const listed = decideTrivy({ stdout: JSON.stringify(doc), code: 0 });
+const lockfile = '/repo/pnpm-lock.yaml';
+const pnpm = (vulns = null) => JSON.stringify({
+  Results: [{ Target: 'pnpm-lock.yaml', Type: 'pnpm', Vulnerabilities: vulns }],
+});
+
+test('trivy fails on a vulnerability and on a report that did not scan the lockfile', () => {
+  const listed = decideTrivy({ stdout: pnpm([finding]), code: 0, lockfile });
   assert.equal(listed.status, 'fail');
   assert.match(listed.summary, /CVE-2026-1 \(CRITICAL\) left-pad@1.0.0, fixed in 1.0.1/);
-  assert.equal(listed.details.vulnerabilities.length, 1);
+  assert.equal(listed.details.lockfileScanned, true);
 
-  const older = decideTrivy({
-    stdout: JSON.stringify([{ Target: 'vendor/node-pty', Vulnerabilities: [finding] }]),
+  assert.equal(decideTrivy({ stdout: '{"Results":null}', code: 0, lockfile }).status, 'fail');
+  assert.equal(decideTrivy({ stdout: '{}', code: 0, lockfile }).status, 'fail');
+  assert.equal(decideTrivy({ stdout: 'null', code: 0, lockfile }).status, 'fail');
+  assert.equal(decideTrivy({
+    stdout: '{"Results":[{"Target":"pnpm-lock.yaml","Vulnerabilities":null}]}',
     code: 0,
-  });
-  assert.equal(older.status, 'fail');
-  assert.equal(older.details.vulnerabilities[0].target, 'vendor/node-pty');
-
-  assert.equal(decideTrivy({ stdout: '{"Results":null}', code: 0 }).status, 'pass');
-  assert.equal(decideTrivy({ stdout: '{"Results":[{"Target":"lock","Vulnerabilities":null}]}', code: 0 }).status, 'pass');
+    lockfile,
+  }).status, 'fail');
+  assert.equal(decideTrivy({ stdout: pnpm(), code: 0, lockfile }).status, 'pass');
 });
 
 test('unusable trivy output fails closed', () => {
-  assert.equal(decideTrivy({ stdout: '', code: 0 }).status, 'fail');
-  assert.equal(decideTrivy({ stdout: 'warning: database', code: 0 }).status, 'fail');
-  assert.equal(decideTrivy({ stdout: '{"Results":null}', code: 2 }).status, 'fail');
+  assert.equal(decideTrivy({ stdout: '', code: 0, lockfile }).status, 'fail');
+  assert.equal(decideTrivy({ stdout: 'warning: database', code: 0, lockfile }).status, 'fail');
+  assert.equal(decideTrivy({ stdout: pnpm(), code: 2, lockfile }).status, 'fail');
 });
 
-test('a missing trivy fails the check and the command scans every target', async () => {
+test('OSV fails a fixed or high advisory and warns on the rest', () => {
+  const fixed = classifyOsvVuln({
+    id: 'GHSA-fixed',
+    database_specific: { severity: 'LOW' },
+    affected: [{ ranges: [{ events: [{ introduced: '0' }, { fixed: '1.2.0' }] }] }],
+  });
+  assert.equal(fixed.action, 'fail');
+  assert.equal(fixed.fixed, '1.2.0');
+
+  const high = classifyOsvVuln({
+    id: 'GHSA-high',
+    severity: [{ type: 'CVSS_V3', score: '9.8' }],
+  });
+  assert.equal(high.action, 'fail');
+  assert.equal(high.severity, 'CRITICAL');
+
+  const named = classifyOsvVuln({ id: 'GHSA-named', database_specific: { severity: 'HIGH' } });
+  assert.equal(named.action, 'fail');
+
+  const low = classifyOsvVuln({ id: 'GHSA-low', database_specific: { severity: 'LOW' } });
+  assert.equal(low.action, 'warn');
+
+  assert.deepEqual(parseOsv({}), []);
+  assert.throws(() => parseOsv(null));
+  assert.throws(() => parseOsv({ vulns: {} }));
+
+  const warned = decideOsv([{ name: 'electron', version: '35.7.5', vulns: [low] }]);
+  assert.equal(warned.status, 'warn');
+  assert.match(warned.summary, /GHSA-low \(LOW\) electron@35.7.5/);
+
+  const failed = decideOsv([{ name: 'node-pty', version: '1.1.0', vulns: [low, fixed] }]);
+  assert.equal(failed.status, 'fail');
+});
+
+test('the scan is one lockfile target plus one OSV query per shipped package', async () => {
   const missing = new Error('spawn trivy ENOENT');
   missing.code = 'ENOENT';
   const absent = await checkVulns({
-    targets: ['/repo'],
+    lockfile,
+    packages: [{ name: 'electron', version: '35.7.5' }],
     capture: async () => {
       throw missing;
     },
@@ -46,16 +85,53 @@ test('a missing trivy fails the check and the command scans every target', async
   assert.equal(absent.status, 'fail');
   assert.match(absent.summary, /trivy/);
 
+  const queries = [];
   let args;
   const clean = await checkVulns({
-    targets: ['/repo', '/repo/vendor/node-pty-linux-x64'],
+    lockfile,
+    packages: [
+      { name: 'electron', version: '35.7.5' },
+      { name: 'node-pty', version: '1.1.0' },
+    ],
     capture: async (cmd, commandArgs) => {
       assert.equal(cmd, 'trivy');
       args = commandArgs;
-      return { code: 0, stdout: '{"Results":null}\n', stderr: '' };
+      return { code: 0, stdout: `${pnpm()}\n`, stderr: '' };
+    },
+    postJson: async (url, body) => {
+      queries.push({ url, body });
+      return {};
     },
   });
   assert.equal(clean.status, 'pass');
-  assert.deepEqual(args.slice(0, 8), ['fs', '--quiet', '--scanners', 'vuln', '--severity', 'HIGH,CRITICAL', '--format', 'json']);
-  assert.deepEqual(args.slice(8), ['/repo', '/repo/vendor/node-pty-linux-x64']);
+  assert.deepEqual(args, [
+    'fs', '--quiet', '--scanners', 'vuln', '--severity', 'HIGH,CRITICAL', '--format', 'json', lockfile,
+  ]);
+  assert.deepEqual(queries.map((query) => query.body.package.name), ['electron', 'node-pty']);
+  assert.equal(queries[0].body.version, '35.7.5');
+  assert.equal(queries[0].url, 'https://api.osv.dev/v1/query');
+
+  const noElectron = await checkVulns({ lockfile, packages: [], capture: async () => ({ code: 0, stdout: pnpm(), stderr: '' }) });
+  assert.equal(noElectron.status, 'fail');
+  assert.match(noElectron.summary, /Electron version was not available/);
+
+  const offline = await checkVulns({
+    lockfile,
+    packages: [{ name: 'electron', version: '35.7.5' }],
+    capture: async () => ({ code: 0, stdout: pnpm(), stderr: '' }),
+    postJson: async () => {
+      throw new Error('network down');
+    },
+  });
+  assert.equal(offline.status, 'fail');
+  assert.match(offline.summary, /could not query OSV/);
+
+  const advisory = await checkVulns({
+    lockfile,
+    packages: [{ name: 'electron', version: '35.7.5' }],
+    capture: async () => ({ code: 0, stdout: pnpm(), stderr: '' }),
+    postJson: async () => ({ vulns: [{ id: 'GHSA-low', database_specific: { severity: 'MODERATE' } }] }),
+  });
+  assert.equal(advisory.status, 'warn');
+  assert.match(advisory.summary, /GHSA-low/);
 });

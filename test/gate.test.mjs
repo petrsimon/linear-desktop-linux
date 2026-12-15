@@ -58,7 +58,9 @@ function fakeTools({ clamscan } = {}) {
       scans += 1;
       return clamscan ? clamscan(scans) : { code: 0, stdout: '', stderr: '' };
     }
-    if (cmd === 'trivy') return { code: 0, stdout: '{"Results":null}', stderr: '' };
+    if (cmd === 'trivy') {
+      return { code: 0, stdout: '{"Results":[{"Target":"pnpm-lock.yaml","Type":"pnpm","Vulnerabilities":null}]}', stderr: '' };
+    }
     throw new Error(cmd);
   };
   return { calls, capture };
@@ -80,13 +82,14 @@ test('a clean gate keeps the signer serial and writes the baseline only after co
       root: dir,
       capture,
       fetchText: async () => JSON.stringify({ result: { name: '35', isEol: false, eolFrom: null, latest: { name: '35.0.1' } } }),
+      postJson: async () => ({}),
     });
     await gate.authenticode(join(dir, 'setup.exe'));
     await gate.clamav([join(dir, 'setup.exe')]);
     await gate.clamav([tree]);
     assert.equal(await gate.electronEol('35.0.0'), '35.0.1');
     await gate.inventory(tree, { linearVersion: '1.32.10' });
-    await gate.vulns({});
+    await gate.vulns({ electronVersion: '35.0.1', nodePtyVersion: '1.1.0' });
     assert.deepEqual(gate.summary(), {
       authenticode: 'pass',
       clamav: 'pass',

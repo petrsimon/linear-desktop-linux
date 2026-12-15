@@ -288,8 +288,8 @@ async function build(opts) {
       const targets = [unpatched, stage].filter(Boolean);
       if (opts.appimage) targets.push(stagedAppImage);
       await gate.clamav(targets);
-      const nodePty = localTerminal.startsWith('node-pty') ? join(ROOT, 'vendor', `node-pty-linux-${opts.arch}`) : null;
-      await gate.vulns({ nodePty });
+      const nodePtyVersion = localTerminal.startsWith('node-pty ') ? localTerminal.slice('node-pty '.length) : undefined;
+      await gate.vulns({ electronVersion, nodePtyVersion });
     }
 
     const info = {

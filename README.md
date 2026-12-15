@@ -135,7 +135,7 @@ staging directory; the previous output stays in place.
 | `authenticode` | The Windows installer is signed by Linear Orbit, Inc. and the signature chains to a trusted CA, including the timestamp | That the signing key was not stolen, or that the files inside are harmless. A new certificate serial (a renewal) is a warning |
 | `clamav` | No ClamAV signature matched the installer, the unpacked app, or the staged build (including the AppImage) | Malware the database has never seen. If `freshclam` fails and the database is under 48 hours old, the check warns and still scans |
 | `electron-eol` | Linear's Electron major is still supported, according to endoflife.date | Individual Chromium vulnerabilities. If endoflife.date cannot be reached, the build fails |
-| `vulns` | trivy reports no high or critical advisories for this repo's lockfile, or for the bundled `node-pty` | Lower severities, or code trivy does not index |
+| `vulns` | trivy scanned `pnpm-lock.yaml` and reported no high or critical advisories, and OSV has nothing high, critical or already fixed for the Electron in use and, when bundled, node-pty | A lower-severity advisory with no fix, which is a warning. trivy is not pointed at the built app |
 | `inventory` | Native binaries, npm dependencies and the hosts in `out/main` and `out/preload` match the last accepted build | That a new host is safe. A new native binary, a new or changed dependency, or a new host stops the build until `--accept-review`. Removals are only noted. The first scanned build records a baseline |
 
 A scanner that is not installed fails the check and names what to install.
