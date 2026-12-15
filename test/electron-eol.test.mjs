@@ -54,6 +54,31 @@ test('an end-of-life major fails, a newer release warns, latest is opt-in', () =
   assert.equal(eol.details.electronVersion, '35.7.5');
 });
 
+test('a version or document that is not this major fails closed', () => {
+  const release = parseElectronRelease(payload);
+  for (const version of ['35.7', '35.7.5-beta', 'v35.7.5', '35.07.5']) {
+    assert.equal(decideElectronEol({ linearVersion: version, release, patch: 'exact' }).status, 'fail');
+  }
+  const otherMajor = decideElectronEol({
+    linearVersion: '35.7.4',
+    release: parseElectronRelease({ result: { ...payload.result, name: '34' } }),
+    patch: 'exact',
+  });
+  assert.match(otherMajor.summary, /returned major 34/);
+  const otherLatest = decideElectronEol({
+    linearVersion: '35.7.4',
+    release: parseElectronRelease({ result: { ...payload.result, latest: { name: '36.0.0' } } }),
+    patch: 'latest',
+  });
+  assert.match(otherLatest.summary, /not an Electron 35/);
+  const looseLatest = decideElectronEol({
+    linearVersion: '35.7.4',
+    release: parseElectronRelease({ result: { ...payload.result, latest: { name: '35.7' } } }),
+    patch: 'exact',
+  });
+  assert.match(looseLatest.summary, /not an Electron 35/);
+});
+
 test('endoflife.date is fail-closed when it cannot be read', async () => {
   const down = await checkElectronEol({
     version: '35.7.4',
@@ -72,4 +97,17 @@ test('endoflife.date is fail-closed when it cannot be read', async () => {
   });
   assert.equal(garbled.status, 'fail');
   assert.match(garbled.summary, /could not read/);
+
+  let fetched = false;
+  const loose = await checkElectronEol({
+    version: '35.7',
+    patch: 'exact',
+    fetchText: async () => {
+      fetched = true;
+      return '{}';
+    },
+  });
+  assert.equal(loose.status, 'fail');
+  assert.equal(fetched, false);
+  assert.match(loose.summary, /not x\.y\.z/);
 });
