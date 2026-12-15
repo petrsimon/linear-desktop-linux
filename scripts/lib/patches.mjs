@@ -53,6 +53,27 @@ export const MAIN_PATCHES = [
     before: '{{isMac}}=process.platform===`darwin`,{{isWindows}}=process.platform===`win32`,{{width}}=1280,',
     after: '{{isMac}}=process.platform===`darwin`,{{isWindows}}=process.platform===`win32`||process.platform===`linux`,{{width}}=1280,',
   },
+  {
+    // The Windows branch (isWindows, true on Linux) quits on the last window.
+    // macOS hides instead, after the renderer has agreed to close. Take that
+    // hide branch when the tray is on. isMac itself is unchanged.
+    id: 'close-hides-to-tray-linux',
+    description: 'Hide the last window to the tray, using the macOS close path',
+    before:
+      'let {{t}}={{electron}}.BrowserWindow.getAllWindows().length<=1;if({{P}}&&{{t}}){{g}}=!0,{{m}}=null,{{n}}=null;else{if({{N}}){',
+    after:
+      'let {{t}}={{electron}}.BrowserWindow.getAllWindows().length<=1;if({{P}}&&{{t}}&&!(process.platform===`linux`&&require("../../linux/tray.js").hidesOnClose())){{g}}=!0,{{m}}=null,{{n}}=null;else{if({{N}}||(process.platform===`linux`&&require("../../linux/tray.js").hidesOnClose())){',
+  },
+  {
+    // Relaunch with no deeplink falls through to openNewWindow even when a
+    // window already exists. showExisting focuses that window and returns
+    // true; with no window it returns false and Linear opens one.
+    id: 'second-instance-shows-window-linux',
+    description: 'Relaunching Linear focuses the existing window',
+    before: 'else {{n}}||this.application.openNewWindow()}))',
+    after:
+      'else {{n}}||(process.platform===`linux`&&require("../../linux/tray.js").showExisting())||this.application.openNewWindow()}))',
+  },
 ];
 
 // Applied to the preload script (out/preload/index.js) only when the build

@@ -212,8 +212,9 @@ What the patches change on Linux (macOS and Windows code is untouched):
 - **Unread badge**: the Unity LauncherEntry API, which KDE Plasma, Dash-to-Dock
   and Ubuntu Dock show, and a dot on the tray icon where that signal isn't
   drawn (`src/app/badge.js`, `src/app/tray.js`).
-- **Window lifecycle**: closing the last window hides it to the tray. Quit in
-  the tray menu exits, and the next launch restores the window, as on Windows.
+- **Window lifecycle**: closing the last window hides it, using Linear's
+  macOS close behaviour, and launching Linear again focuses that window. Quit
+  in the tray menu exits; the next launch restores the window.
   `LINEAR_NO_TRAY=1` or `--no-tray` quits when the window closes
   (`src/app/tray.js`).
 - **Updater**: off, replaced by the update notification

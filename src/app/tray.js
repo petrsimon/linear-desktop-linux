@@ -8,11 +8,15 @@
 // the same update via badge.onChange and draws a dot; the number stays in
 // the tooltip and the menu.
 //
-// Closing the last window hides it, so notifications keep arriving. Quit
-// (tray menu, Ctrl+Q, File → Quit) calls app.quit(), which emits before-quit
-// before any window closes. That sets `quitting`, the window is allowed to
-// close, and Linear's will-quit / window-all-closed path still runs.
-// LINEAR_NO_TRAY=1 or --no-tray installs none of this.
+// Close and relaunch stay in Linear's handlers. The build patches them to
+// call hidesOnClose() and showExisting(): the last window takes Linear's
+// macOS hide path, and a second launch focuses the window that is already
+// open. Quit (tray menu, Ctrl+Q, File → Quit) is app.quit(), which Linear
+// already handles. LINEAR_NO_TRAY=1 or --no-tray installs nothing, so
+// hidesOnClose() stays false and the last window quits as on Windows.
+//
+// bootstrap.js and the patched main process both require this file. Node
+// caches the resolved path inside app.asar, so they share this state.
 
 const { onChange } = require('./badge.js');
 
@@ -25,6 +29,19 @@ const DOT_R = 0xeb;
 const DOT_A = 0xff;
 
 let cachedIcons;
+// False until install() has created the tray. Safe to call before that:
+// Linear's close handler can run only after ready, but a require during
+// startup must not claim the tray is on.
+let trayInstalled = false;
+let showExistingImpl = () => false;
+
+function hidesOnClose() {
+  return trayInstalled;
+}
+
+function showExisting() {
+  return showExistingImpl();
+}
 
 function trayDisabled({ env = {}, argv = [], hasSwitch = () => false } = {}) {
   return env.LINEAR_NO_TRAY === '1' || argv.includes('--no-tray') || hasSwitch('no-tray');
@@ -94,12 +111,6 @@ function clickAction({ visible, focused }) {
   return visible && focused ? 'hide' : 'show';
 }
 
-// Hiding leaves the window alive, so window-all-closed does not fire. A real
-// quit has already set `quitting`, and the window must actually close.
-function shouldHideOnClose({ quitting, lastVisible }) {
-  return !quitting && lastVisible;
-}
-
 function electronMenu(template, actions) {
   return template.map((item) => {
     if (item.action === 'open') return { label: item.label, click: actions.open };
@@ -135,18 +146,20 @@ function loadIcons(nativeImage, iconPath) {
   return cachedIcons;
 }
 
-function install(iconPath) {
+function install(iconPath, electron) {
   if (process.platform !== 'linux') return;
-  const { app, BrowserWindow, Menu, Tray, nativeImage } = require('electron');
-  if (trayDisabled({ env: process.env, argv: process.argv, hasSwitch: (name) => app.commandLine.hasSwitch(name) })) {
+  // Opt-out is decided before loading Electron so a disabled tray never
+  // touches it. hasSwitch is only needed when the env and argv are quiet.
+  const api = () => electron ?? require('electron');
+  if (trayDisabled({ env: process.env, argv: process.argv, hasSwitch: (name) => api().app.commandLine.hasSwitch(name) })) {
     return;
   }
+  const { app, BrowserWindow, Menu, Tray, nativeImage } = api();
 
   const { plain, dotted } = loadIcons(nativeImage, iconPath);
   const tray = new Tray(plain);
   let unread = 0;
   let marker = false;
-  let quitting = false;
   let lastFocused = null;
 
   const remember = (win) => {
@@ -201,41 +214,17 @@ function install(iconPath) {
     render();
   });
 
-  // will-quit stays Linear's session exit. before-quit is the signal that
-  // Quit was requested, and it runs before the windows receive close.
-  // Linear's own before-quit handlers are registered at startup, so a quit
-  // they cancelled is already visible on the event.
-  app.on('before-quit', (event) => {
-    if (!event.defaultPrevented) quitting = true;
-  });
-
-  const onClose = (win, event) => {
-    const visible = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible());
-    const lastVisible = visible.length === 1 && visible[0] === win;
-    if (!shouldHideOnClose({ quitting, lastVisible })) return;
-    // The window stays alive, so window-all-closed does not fire and Linear
-    // does not quit. On a real quit `quitting` is already set, this returns
-    // above, and that handler still runs.
-    event.preventDefault();
-    remember(win);
-    win.hide();
-  };
-
-  const attach = (win) => {
-    if (win.isDestroyed()) return;
-    // `on`, not `once`: the hidden window is closed for real on quit.
-    win.on('close', (event) => onClose(win, event));
-  };
-
-  for (const win of BrowserWindow.getAllWindows()) attach(win);
-  app.on('browser-window-created', (_event, win) => attach(win));
   app.on('browser-window-focus', (_event, win) => remember(win));
 
-  // Launching Linear again, and a linear:// link, both arrive as
-  // second-instance (single-instance lock; not macOS open-url). Show first
-  // so Linear's handler, which applies the link, finds the window on screen.
-  app.prependListener('second-instance', () => show(preferred()));
-
+  // Linear's second-instance patch calls this. False when every window is
+  // gone, so Linear opens one.
+  showExistingImpl = () => {
+    const win = preferred();
+    if (!win) return false;
+    show(win);
+    return true;
+  };
+  trayInstalled = true;
   render();
 }
 
@@ -246,7 +235,8 @@ module.exports = {
   menuTemplate,
   tooltipText,
   clickAction,
-  shouldHideOnClose,
+  hidesOnClose,
+  showExisting,
   trayDisabled,
   isMarkerBadge,
 };

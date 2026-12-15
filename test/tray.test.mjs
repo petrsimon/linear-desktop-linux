@@ -9,7 +9,9 @@ const {
   menuTemplate,
   tooltipText,
   clickAction,
-  shouldHideOnClose,
+  hidesOnClose,
+  showExisting,
+  install,
   trayDisabled,
   isMarkerBadge,
 } = require('../src/app/tray.js');
@@ -108,10 +110,66 @@ test('tray click hides a focused window and shows any other', () => {
   assert.equal(clickAction({ visible: false, focused: false }), 'show');
 });
 
-test('closing hides only the last visible window, and a real quit does not', () => {
-  assert.equal(shouldHideOnClose({ quitting: false, lastVisible: true }), true);
-  assert.equal(shouldHideOnClose({ quitting: false, lastVisible: false }), false);
-  assert.equal(shouldHideOnClose({ quitting: true, lastVisible: true }), false);
+test('hidesOnClose is false until the tray is installed', () => {
+  assert.equal(process.platform, 'linux');
+  assert.equal(hidesOnClose(), false);
+  assert.equal(showExisting(), false);
+
+  const previous = process.env.LINEAR_NO_TRAY;
+  process.env.LINEAR_NO_TRAY = '1';
+  try {
+    install('/no/such/icon.png');
+    assert.equal(hidesOnClose(), false);
+  } finally {
+    if (previous === undefined) delete process.env.LINEAR_NO_TRAY;
+    else process.env.LINEAR_NO_TRAY = previous;
+  }
+
+  const pixels = Buffer.alloc(22 * 22 * 4, 9);
+  const image = {
+    isEmpty: () => false,
+    getSize: () => ({ width: 22, height: 22 }),
+    resize() {
+      return image;
+    },
+    toBitmap: () => pixels,
+  };
+  const windows = [];
+  install('/icon.png', {
+    app: { commandLine: { hasSwitch: () => false }, on() {}, quit() {} },
+    BrowserWindow: { getAllWindows: () => windows },
+    Menu: { buildFromTemplate: (template) => template },
+    Tray: class {
+      setImage() {}
+      setToolTip() {}
+      setTitle() {}
+      setContextMenu() {}
+      on() {}
+    },
+    nativeImage: { createFromPath: () => image, createFromBitmap: () => image },
+  });
+  assert.equal(hidesOnClose(), true);
+  assert.equal(showExisting(), false);
+  const win = {
+    shown: false,
+    focused: false,
+    isDestroyed: () => false,
+    isFocused: () => false,
+    isVisible: () => false,
+    isMinimized: () => false,
+    show() {
+      this.shown = true;
+    },
+    focus() {
+      this.focused = true;
+    },
+    restore() {},
+    hide() {},
+  };
+  windows.push(win);
+  assert.equal(showExisting(), true);
+  assert.equal(win.shown, true);
+  assert.equal(win.focused, true);
 });
 
 test('tray opt-out is the env var or the switch', () => {
